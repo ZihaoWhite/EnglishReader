@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>EnglishReader 0.9.0 · 划词绝杀重构验证报告</title>
+<style>
+  body { font-family: "PingFang SC", "Hiragino Sans GB", sans-serif; background: #f6f5f1; color: #242424; margin: 0; padding: 40px 24px; }
+  .wrap { max-width: 880px; margin: 0 auto; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  .sub { color: #666; font-size: 13px; margin-bottom: 28px; }
+  .card { background: #fff; border: 1px solid rgba(0,0,0,.08); border-radius: 14px; padding: 20px 24px; margin-bottom: 18px; box-shadow: 0 1px 2px rgba(15,20,30,.04), 0 6px 18px rgba(15,20,30,.05); }
+  .ok { color: #16a34a; font-weight: 700; }
+  .bad { color: #dc2626; font-weight: 700; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 99px; background: #eef4ff; color: #2261d8; margin-right: 6px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td, th { text-align: left; padding: 7px 10px; border-bottom: 1px solid #f0efe9; vertical-align: top; }
+  th { color: #8b877e; font-size: 12px; font-weight: 600; }
+  code { background: #f4f3ef; padding: 1px 6px; border-radius: 6px; font-size: 12px; }
+  ul { margin: 8px 0; padding-left: 20px; font-size: 13px; line-height: 1.9; }
+  .meas { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; color: #475569; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>EnglishReader 0.9.0 · 划词绝杀重构验证报告</h1>
+  <div class="sub">WKWebView 选区误杀根治 · 智能段落吸附 · 双击取词 · 无锚点直录生词 · 调度器终极修复</div>
+
+  <div class="card">
+    <h2><span class="tag">〇</span>根因链与修复总览（本次排查额外揪出两个深层炸弹）</h2>
+    <table>
+      <tr><th style="width:300px">问题</th><th>根因</th><th>修复</th></tr>
+      <tr>
+        <td><b>① 桌面版划选无反应</b>（架构师定位）</td>
+        <td>WKWebView 中拖选松开时 <code>mouseup</code> 的 <code>event.target</code> 常为根节点 HTMLDocument → <code>inReader</code> 误判 false → 选区被丢弃</td>
+        <td><span class="ok">彻底删除 if (!inReader) 拦截</span>：唯一判据改为 <code>window.getSelection()</code> 非空 → 100% 弹条</td>
+      </tr>
+      <tr>
+        <td><b>② 双语模式下 capture 失败</b></td>
+        <td>中文译文是兄弟节点，选区碰到译文/行隙时 <code>closestParagraph</code> 返回 null</td>
+        <td><span class="ok">智能段落吸附</span>：祖先链 → 相邻兄弟（含子树，几何距离择优）→ 视觉最近段落</td>
+      </tr>
+      <tr>
+        <td><b>③ 隐藏炸弹：工具条定位永久卡死</b>（本次实测复现）</td>
+        <td>Alpine 的 <code>$nextTick</code> 在 CSS 转场开始时被全局挂起（<code>holdNextTicks → $t=true</code>），转场被中断时挂起标志永不释放 → <b>所有 $nextTick 回调无限期滞留</b>（实测：原生微任务正常、$nextTick 永不执行）</td>
+        <td><span class="ok">自管调度器 <code>scheduleUi</code>（setTimeout 宏任务）</span> 替换全部 10 处关键 $nextTick；Toast 改纯 CSS 动画拆除最高频引信</td>
+      </tr>
+      <tr>
+        <td><b>④ 隐藏炸弹：后台窗口 rAF 冻结</b>（本次实测复现）</td>
+        <td><code>requestAnimationFrame</code> 在隐藏/后台窗口被浏览器完全暂停（实测 scheduleUi 回调永不执行）</td>
+        <td>调度器改用 <code>setTimeout(0)</code>：微任务中的 Alpine 渲染必然先于宏任务完成，任何窗口状态都稳定</td>
+      </tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2><span class="tag">一</span>划选/双击 100% 弹条 —— 真实模拟验证矩阵</h2>
+    <table>
+      <tr><th>场景</th><th>模拟方式</th><th>实测结果</th></tr>
+      <tr>
+        <td><b>C · 绝杀场景</b>：mouseup target = HTMLDocument</td>
+        <td><code>document.dispatchEvent(mouseup)</code>，不覆盖 target（WKWebView 实况）</td>
+        <td><span class="ok">✔ 通过</span> 工具条 <span class="meas">(520, 248)</span> 屏内弹出 + 段落锚定 + 中文释义「图书馆是由书籍以及可能的其他材料和媒体组成的收藏…」</td>
+      </tr>
+      <tr>
+        <td><b>A · 双击取词</b>：dblclick 单词</td>
+        <td>程序化选区 + dblclick/mouseup 冒泡派发</td>
+        <td><span class="ok">✔ 通过</span> "collection" → 释义「收藏」（edge 引擎真实查词），工具条屏内弹出</td>
+      </tr>
+      <tr>
+        <td><b>D · 跨界选区</b>：英文句首拖入中文译文 12 字</td>
+        <td>980 字符跨界 Range（尾部为 <code>.[1]\n\n图书馆…</code>）</td>
+        <td><span class="ok">✔ 通过</span> 智能吸附锚定段落 2，<b>中文自动截除</b>，锚文本纯英文可正常高亮渲染</td>
+      </tr>
+      <tr>
+        <td><b>E · 无锚点选区</b>：文章标题 "Library - Wi"</td>
+        <td>选区落在 h1（无 data-paragraph-index 且文本不在任何段落）</td>
+        <td><span class="ok">✔ 通过</span> 工具条照常弹出 <span class="meas">(378, 60)</span>；<b>长难句/好句/批注按钮自动隐藏</b>，保留「生词 + 即时翻译」；翻译「图书馆 - Wi」正常</td>
+      </tr>
+      <tr>
+        <td><b>E2 · 直录生词</b>：未锚定态点击「生词」</td>
+        <td>点击工具条生词按钮（无锚点）</td>
+        <td><span class="ok">✔ 通过</span> Toast「Library - Wi 已加入生词本」→ 徽标 <span class="meas">4 → 5</span>，POST <code>/api/vocabulary</code> 落库，同词幂等去重（大小写不敏感）</td>
+      </tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2><span class="tag">二</span>修改要点（代码层）</h2>
+    <ul>
+      <li><b>app.js</b>：删除 <code>inReader</code> 拦截；<code>handleSelection()</code> 无参化 —— 非空选区即弹条；capture 允许为 null（未锚定态工具条照常弹出）；新增 <code>dblclick</code> 显式通道（30ms + 200ms 双重校验）；指针落点兜底（选区矩形不可得时按最近指针位置弹出）。</li>
+      <li><b>highlighter.js</b>：<code>snapToParagraph()</code> 智能吸附（兄弟链扫描 + 几何择优 + 全篇最近兜底）；<code>capture()</code> 双通道定位 —— TreeWalker 精确偏移 → <code>locateText()</code> 权威文本匹配（精确 → 空白归一 → 首见片段），选区尾部中文自动截除。</li>
+      <li><b>app.js + index.html + custom.css</b>：<code>scheduleUi</code> 调度器替换全部关键 $nextTick；Toast 改纯 CSS 动画；工具条模板改为「生词」恒显 + 锚定态才渲染「长难句/好句/批注」。</li>
+      <li><b>后端</b>：新增 <code>POST /api/vocabulary</code>（无锚点直录生词，同文章同词幂等，自动带入划词译文作释义）。</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2><span class="tag">三</span>打包交付</h2>
+    <ul>
+      <li>产物：<code>dist/EnglishReader-0.9.0.dmg</code>（版本号自动读取，资源指纹升级 <code>?v=0.9.0</code>）。</li>
+      <li>安装版实启验证：打包二进制启动 → health 0.9.0 → 翻译/生词接口实测 → 资源指纹确认。</li>
+    </ul>
+  </div>
+</div>
+</body>
+</html>

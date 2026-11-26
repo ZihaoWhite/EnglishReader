@@ -1,0 +1,934 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light" data-font-size="m">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="EnglishReader — 本地英文精读与生词本应用（零编译 · 即插即拔）">
+  <title>EnglishReader · 本地英文精读</title>
+
+  <!-- Tailwind CSS Play CDN（零编译，禁止 Node/npm 构建流） -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    // dark: 变体跟随 <html data-theme="dark">；serif 字族升级为 macOS 原生衬线栈
+    tailwind.config = {
+      darkMode: ['selector', '[data-theme="dark"]'],
+      theme: {
+        extend: {
+          fontFamily: {
+            serif: ['ui-serif', 'New York', 'Charter', 'Iowan Old Style', 'Palatino', 'Georgia', 'Noto Serif', 'Songti SC', 'serif'],
+          },
+        },
+      },
+    };
+  </script>
+
+  <!-- 自定义主题变量与桌面设计系统（?v= 版本参数随版本升级，杜绝安装版升级后 WKWebView 缓存旧 JS/CSS） -->
+  <link rel="stylesheet" href="/static/css/custom.css?v=0.9.0">
+
+  <!-- Alpine.js（defer）与主控制台（均须先于 Alpine 执行；highlighter / tts / 范文 先于 app 载入） -->
+  <script defer src="/static/js/highlighter.js?v=0.9.0"></script>
+  <script defer src="/static/js/sample_article.js?v=0.9.0"></script>
+  <script defer src="/static/js/reader_tts.js?v=0.9.0"></script>
+  <script defer src="/static/js/app.js?v=0.9.0"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+</head>
+
+<!-- 注意：readerApp 的 init() 由 Alpine 自动调用（组件数据含 init 方法时），
+     此处不可再写 x-init="init()"，否则初始化与事件监听会执行两次 -->
+<body x-data="readerApp()" @keydown.escape.window="onEscape()">
+
+  <div class="app-frame">
+
+    <!-- ============================================================== -->
+    <!-- 左侧边栏：书库 / 搜索 / 导入 / 环形进度 / 生词徽标（可折叠）      -->
+    <!-- ============================================================== -->
+    <aside class="app-sidebar" :class="sidebarCollapsed ? 'is-collapsed' : ''">
+      <div class="sidebar-inner">
+
+        <!-- 应用标识 + 折叠按钮 -->
+        <div class="sidebar-header">
+          <div class="w-6 h-6 rounded-[7px] flex items-center justify-center shrink-0 shadow-sm"
+               style="background: linear-gradient(180deg, var(--accent-strong), var(--accent));">
+            <svg class="w-3.5 h-3.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+          </div>
+          <span class="font-serif font-bold text-[15px] text-[color:var(--fg-strong)]">EnglishReader</span>
+          <div class="flex-1"></div>
+          <button @click="toggleSidebar()" title="折叠侧栏（⌘B）"
+                  class="p-1.5 rounded-lg text-[color:var(--muted)] hover:bg-[color:var(--panel-2)] hover:text-[color:var(--fg)] transition-colors">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" rx="3"/><path d="M9 3v18"/></svg>
+          </button>
+        </div>
+
+        <!-- 一键新建 / 导入 -->
+        <div class="px-2.5 pt-0.5 pb-2 shrink-0">
+          <button @click="openImport()"
+                  class="w-full flex items-center justify-center gap-1.5 py-2 rounded-[10px] text-[13px] font-semibold text-white transition-all hover:brightness-105 active:scale-[0.98]"
+                  style="background: linear-gradient(180deg, var(--accent-strong), var(--accent)); box-shadow: 0 1px 2px rgba(15,20,30,.18), 0 4px 12px -4px var(--accent-soft);">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            导入文章
+          </button>
+        </div>
+
+        <!-- 搜索框（⌘K 聚焦） -->
+        <div class="relative px-2.5 pb-2 shrink-0">
+          <svg class="w-3.5 h-3.5 absolute left-[1.35rem] top-1/2 -translate-y-1/2 text-[color:var(--muted)] pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+          <input x-ref="searchInput" x-model="articleSearch" type="text" placeholder="搜索书库…"
+                 class="mac-input w-full pl-8 pr-9 py-[7px] text-[13px] rounded-[10px] border border-[color:var(--border)] bg-[color:var(--panel-solid)] text-[color:var(--fg)] placeholder:text-[color:var(--muted)]">
+          <kbd class="absolute right-[1.15rem] top-1/2 -translate-y-1/2 text-[10px] font-medium text-[color:var(--muted)] border border-[color:var(--border)] rounded px-1 py-px bg-[color:var(--panel)] pointer-events-none select-none">⌘K</kbd>
+        </div>
+
+        <!-- 书库列表 -->
+        <div class="sidebar-section-title px-1.5 flex items-center justify-between shrink-0">
+          <span>书库</span>
+          <span class="tabular-nums" x-text="filteredArticles.length"></span>
+        </div>
+
+        <div class="sidebar-scroll">
+          <template x-if="articles.length === 0">
+            <p class="text-center text-xs text-[color:var(--muted)] py-10 px-4 leading-relaxed">书库还是空的，<br>点击上方「导入文章」开始精读。</p>
+          </template>
+          <template x-if="articles.length > 0 && filteredArticles.length === 0">
+            <p class="text-center text-xs text-[color:var(--muted)] py-10 px-4 leading-relaxed">没有匹配「<span class="font-medium" x-text="articleSearch"></span>」的文章</p>
+          </template>
+          <div class="space-y-0.5">
+            <template x-for="a in filteredArticles" :key="a.id">
+              <div class="article-row group cursor-pointer"
+                   :class="article && article.id === a.id ? 'is-active' : ''"
+                   @click="openArticle(a.id)">
+                <div class="flex items-start gap-1">
+                  <div class="min-w-0 flex-1">
+                    <p class="text-[13px] font-medium leading-snug text-[color:var(--fg-strong)] line-clamp-2" x-text="a.title"></p>
+                    <p class="mt-1 flex items-center gap-1.5 text-[11px] text-[color:var(--muted)]">
+                      <span x-text="fmtNum(a.word_count) + ' 词'"></span>
+                      <span class="w-[3px] h-[3px] rounded-full bg-current opacity-60"></span>
+                      <span x-text="fmtDate(a.created_at)"></span>
+                    </p>
+                  </div>
+                  <button @click.stop="deleteArticle(a.id)"
+                          class="p-1 rounded-md text-[color:var(--muted)] opacity-0 group-hover:opacity-100 hover:text-red-500 hover:bg-red-500/10 transition-all shrink-0"
+                          title="删除文章及其高亮、生词">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                  </button>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- 底部：今日环形进度 + 生词本徽标 -->
+        <div class="sidebar-footer">
+          <div class="flex items-center gap-3.5">
+            <div class="relative w-[4.4rem] h-[4.4rem] shrink-0" title="今日阅读进度">
+              <svg class="progress-ring w-full h-full -rotate-90" viewBox="0 0 44 44">
+                <circle cx="22" cy="22" r="19" fill="none" stroke="var(--progress-track)" stroke-width="4.5"/>
+                <circle cx="22" cy="22" r="19" fill="none" stroke="var(--accent)" stroke-width="4.5" stroke-linecap="round"
+                        stroke-dasharray="119.4"
+                        :stroke-dashoffset="(119.4 * (1 - Math.min(dailyPct, 100) / 100)).toFixed(2)"/>
+              </svg>
+              <div class="absolute inset-0 flex flex-col items-center justify-center">
+                <span class="text-[13px] font-bold tabular-nums leading-none" x-text="dailyPct + '%'"></span>
+                <span class="text-[8.5px] text-[color:var(--muted)] mt-0.5 leading-none">今日</span>
+              </div>
+            </div>
+            <div class="min-w-0">
+              <p class="text-[11px] text-[color:var(--muted)] leading-none">每日目标</p>
+              <p class="mt-1 text-[13px] leading-none">
+                <span class="font-bold tabular-nums text-[color:var(--fg-strong)]" x-text="fmtNum(dailyWords)"></span>
+                <span class="text-[color:var(--muted)] text-[11px]" x-text="'/ ' + fmtNum(dailyGoal) + ' 词'"></span>
+              </p>
+              <button @click="openVocab()" title="打开生词本"
+                      class="mt-2 inline-flex items-center gap-1.5 pl-1.5 pr-2 py-[3px] rounded-full bg-[color:var(--accent-soft)] text-[color:var(--accent)] text-[11px] font-semibold hover:brightness-105 active:scale-95 transition-all">
+                <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
+                生词本
+                <span class="min-w-[1.15rem] text-center px-1 py-px rounded-full text-[10px] font-bold tabular-nums"
+                      :class="vocabTotalBadge > 0 ? 'bg-[color:var(--accent)] text-white' : 'bg-[color:var(--panel-2)] text-[color:var(--muted)]'"
+                      x-text="vocabTotalBadge"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ============================================================== -->
+    <!-- 工作区：顶栏 + 可滚动阅读区（中栏正文 + 右栏精读）               -->
+    <!-- ============================================================== -->
+    <div class="workspace">
+
+      <!-- 顶栏：侧栏开关 / 文章信息 / 字号 / 主题 / 生词本 -->
+      <header class="topbar" :class="topScrolled ? 'is-scrolled' : ''">
+        <button @click="toggleSidebar()" title="展开 / 折叠侧栏（⌘B）"
+                class="p-1.5 rounded-lg text-[color:var(--muted)] hover:bg-[color:var(--panel-2)] hover:text-[color:var(--fg)] transition-colors shrink-0">
+          <svg class="w-[17px] h-[17px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" rx="3"/><path d="M9 3v18"/></svg>
+        </button>
+
+        <!-- 当前文章信息（窄窗口时仅保留词数徽章，标题让位防重叠） -->
+        <template x-if="article">
+          <div class="flex items-center gap-2 min-w-0 overflow-hidden">
+            <span class="hidden md:inline truncate text-[13px] font-semibold text-[color:var(--fg-strong)]" x-text="article.title"></span>
+            <span class="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+                  x-text="fmtNum(article.word_count) + ' 词'"></span>
+          </div>
+        </template>
+
+        <div class="flex-1"></div>
+
+        <!-- 中/En 双语对照（M7：段落级中英对照沉浸排版 + 划词即时互译） -->
+        <button x-show="article" x-cloak @click="toggleBilingual()"
+                class="bilingual-toggle shrink-0" :class="bilingual ? 'is-active' : ''"
+                :disabled="bilingualLoading"
+                :title="bilingual ? '关闭双语对照排版' : '开启中英双语对照排版'">
+          <span class="bilingual-zh">中</span>
+          <span class="bilingual-slash">/</span>
+          <span class="bilingual-en">En</span>
+          <svg x-show="bilingualLoading" class="w-3 h-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+        </button>
+
+        <!-- 沉浸式朗读（Edge 大声朗读风格 · Azure Neural 神经语音音频流） -->
+        <div x-show="article && ttsSupported" x-cloak
+             class="flex items-center gap-1.5 shrink-0" role="group" aria-label="朗读控制">
+          <button @click="ttsToggle()"
+                  :title="ttsPlaying && !ttsPaused ? '暂停朗读' : '开始朗读'"
+                  class="tts-play-btn"
+                  :class="ttsPlaying && !ttsPaused ? 'is-playing' : ''">
+            <svg x-show="!(ttsPlaying && !ttsPaused)" class="w-[15px] h-[15px]" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M8 5.14v14l11-7-11-7z"/></svg>
+            <svg x-show="ttsPlaying && !ttsPaused" class="w-[15px] h-[15px]" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="5" width="4" height="14" rx="1.2"/><rect x="14" y="5" width="4" height="14" rx="1.2"/></svg>
+          </button>
+
+          <!-- 朗读设置 Popover：语速 + 发音人 -->
+          <div class="relative shrink-0" @click.outside="if (openMenu === 'tts') openMenu = null">
+            <button @click="openMenu = openMenu === 'tts' ? null : 'tts'"
+                    class="topbar-icon-btn"
+                    :class="openMenu === 'tts' ? 'is-active' : ''"
+                    title="朗读设置（语速与发音人）">
+              <svg class="w-[15px] h-[15px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 8h8m6 0h2M4 16h2m6 0h8"/><circle cx="14" cy="8" r="2"/><circle cx="10" cy="16" r="2"/></svg>
+            </button>
+            <div x-show="openMenu === 'tts'" x-cloak class="glass-pop" role="menu" aria-label="朗读设置">
+              <p class="pop-label">语速</p>
+              <div class="pop-segment" role="group" aria-label="朗读语速">
+                <template x-for="r in [0.75, 1, 1.25]" :key="'pop-rate-' + r">
+                  <button @click="ttsSetRate(r)"
+                          class="is-active-toggle"
+                          :class="ttsRate === r ? 'is-active' : ''"
+                          x-text="r + 'x'"></button>
+                </template>
+              </div>
+              <p class="pop-label mt-4">发音人 · Azure Neural</p>
+              <div class="mt-1.5 space-y-0.5" role="group" aria-label="朗读发音人">
+                <template x-for="v in ttsVoices" :key="v.id">
+                  <button @click="ttsSetVoice(v.id)" class="voice-row" :class="ttsVoice === v.id ? 'is-active' : ''">
+                    <span class="voice-avatar" x-text="v.label.slice(0, 1)"></span>
+                    <span class="min-w-0 text-left">
+                      <span class="block text-[12.5px] font-semibold leading-tight text-[color:var(--fg-strong)]" x-text="v.label"></span>
+                      <span class="block text-[10px] leading-tight text-[color:var(--muted)]" x-text="v.tag"></span>
+                    </span>
+                    <svg x-show="ttsVoice === v.id" class="w-3.5 h-3.5 ml-auto shrink-0 text-[color:var(--accent)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 13 4 4L19 7"/></svg>
+                  </button>
+                </template>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 显示设置 Popover：字号 + 主题（任何页面均可用） -->
+        <div class="relative shrink-0" @click.outside="if (openMenu === 'display') openMenu = null">
+          <button @click="openMenu = openMenu === 'display' ? null : 'display'"
+                  class="topbar-icon-btn"
+                  :class="openMenu === 'display' ? 'is-active' : ''"
+                  title="显示设置（字号与主题）">
+            <span class="text-[12px] font-bold leading-none tracking-tight">Aa</span>
+          </button>
+          <div x-show="openMenu === 'display'" x-cloak class="glass-pop" role="menu" aria-label="显示设置">
+            <p class="pop-label">字号</p>
+            <div class="pop-segment" role="group" aria-label="阅读字号">
+              <template x-for="opt in ['s','m','l']" :key="'pop-fs-' + opt">
+                <button @click="setFontSize(opt)"
+                        class="is-active-toggle"
+                        :class="fontSize === opt ? 'is-active' : ''"
+                        x-text="opt.toUpperCase()"></button>
+              </template>
+            </div>
+            <p class="pop-label mt-4">主题</p>
+            <div class="mt-1.5 grid grid-cols-3 gap-1.5" role="group" aria-label="主题">
+              <template x-for="t in themes" :key="'pop-theme-' + t.value">
+                <button @click="setTheme(t.value)"
+                        class="theme-swatch"
+                        :class="theme === t.value ? 'is-active' : ''">
+                  <span class="theme-dot" :data-theme-dot="t.value"></span>
+                  <span class="text-[10.5px] font-medium" x-text="t.label"></span>
+                </button>
+              </template>
+            </div>
+          </div>
+        </div>
+
+        <!-- 精读栏开关（按需呼出：批注 + 生词卡片） -->
+        <button @click="toggleNotes()"
+                class="p-1.5 rounded-lg border text-[color:var(--muted)] hover:bg-[color:var(--panel-2)] hover:text-[color:var(--fg)] transition-colors shrink-0 relative"
+                :class="notesOpen ? 'border-[color:var(--accent)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]' : 'border-[color:var(--border)] bg-[color:var(--panel)]'"
+                :title="notesOpen ? '收起精读栏（沉浸阅读）' : '展开精读栏（批注与生词）'">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span x-show="annotations.length > 0" x-cloak
+                class="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-0.5 rounded-full text-[9px] font-bold leading-[15px] text-center text-white bg-[color:var(--accent)]"
+                x-text="annotations.length"></span>
+        </button>
+
+        <!-- 生词本抽屉 -->
+        <button @click="openVocab()"
+                class="p-1.5 rounded-lg border border-[color:var(--border)] text-[color:var(--muted)] hover:bg-[color:var(--panel-2)] hover:text-[color:var(--fg)] transition-colors shrink-0 bg-[color:var(--panel)]"
+                title="生词本（全部文章 · CSV 导出）">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
+        </button>
+      </header>
+
+      <!-- 可滚动阅读区 -->
+      <div class="workspace-scroll" x-ref="readerScroll" @scroll.passive="onWorkspaceScroll($event)">
+        <!-- 朗读伴读光标：绝对定位透明图层，由 reader_tts.js 按当前句
+             Range 的 boundingClientRect 定位到句子背后（浅金光晕，
+             随句子平滑滑动；暂停/停止瞬间 display:none，零残影） -->
+        <div id="tts-overlay-active" aria-hidden="true"></div>
+        <main class="reading-grid" :class="notesOpen ? 'notes-open' : ''">
+
+          <!-- ---------------- 中栏：阅读正文（选区监听与高亮点击代理挂在此列） ---------------- -->
+          <div class="min-w-0" x-ref="readerBody" @click="onReaderClick($event)">
+
+            <!-- 空状态 -->
+            <template x-if="!article && !loadingArticle">
+              <div class="text-center py-24 fade-enter max-w-[68ch] mx-auto">
+                <div class="empty-hero">
+                  <div class="mx-auto w-16 h-16 rounded-[18px] bg-[color:var(--accent-soft)] flex items-center justify-center shadow-[var(--shadow-card)]">
+                    <svg class="w-8 h-8 text-[color:var(--accent)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+                  </div>
+                  <h1 class="mt-6 font-serif text-3xl font-bold text-[color:var(--fg-strong)]">开始沉浸式英文精读</h1>
+                  <p class="mt-3 text-[color:var(--muted)] leading-relaxed">
+                    粘贴一篇海外文章链接（BBC / Medium / The Economist…），<br class="hidden sm:block">
+                    自动去噪并保留核心插图与标题层级；也可以直接录入 Markdown。
+                  </p>
+                  <div class="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3">
+                    <button @click="loadSampleArticle()" :disabled="sampleLoading"
+                            class="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-white font-medium transition-all hover:brightness-105 active:scale-[0.98] disabled:opacity-60"
+                            style="background: linear-gradient(180deg, var(--accent-strong), var(--accent)); box-shadow: 0 1px 2px rgba(15,20,30,.18), 0 8px 20px -8px var(--accent-soft);">
+                      <svg x-show="!sampleLoading" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+                      <svg x-show="sampleLoading" class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+                      <span x-text="sampleLoading ? '载入中…' : '✦ 快速载入精选双语范文'"></span>
+                    </button>
+                    <button @click="openImport()"
+                            class="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-[color:var(--border)] font-medium hover:bg-[color:var(--panel-2)] transition-colors bg-[color:var(--panel-solid)]">
+                      导入我的文章
+                    </button>
+                  </div>
+                  <p class="mt-4 text-[11px] text-[color:var(--muted)]">The Economist 风格范文：小节标题 / 中文对照引用块 / 插图，一键体验划词、生词本与朗读伴读</p>
+                </div>
+                <p class="mt-8 text-[11px] text-[color:var(--muted)]">
+                  快捷键：<kbd class="border border-[color:var(--border)] rounded px-1">⌘B</kbd> 折叠侧栏 ·
+                  <kbd class="border border-[color:var(--border)] rounded px-1">⌘K</kbd> 搜索 ·
+                  <kbd class="border border-[color:var(--border)] rounded px-1">⌘N</kbd> 导入
+                </p>
+              </div>
+            </template>
+
+            <!-- 加载骨架 -->
+            <template x-if="loadingArticle">
+              <div class="py-20 space-y-5 animate-pulse max-w-[68ch] mx-auto">
+                <div class="h-9 w-3/4 rounded-lg bg-[color:var(--panel-2)]"></div>
+                <div class="h-4 w-40 rounded bg-[color:var(--panel-2)]"></div>
+                <div class="pt-4 space-y-4">
+                  <template x-for="i in 6" :key="i">
+                    <div class="h-4 rounded bg-[color:var(--panel-2)]" :style="'width:' + (60 + ((i * 13) % 40)) + '%'"></div>
+                  </template>
+                </div>
+              </div>
+            </template>
+
+            <!-- 文章正文 -->
+            <template x-if="article">
+              <article class="fade-enter">
+                <!-- 文章头：报刊级标题 + 来源 / 时间徽标 -->
+                <header class="mb-12 max-w-[68ch] mx-auto">
+                  <p class="article-kicker" x-text="article.source_url ? domainOf(article.source_url) : 'Local Article'"></p>
+                  <h1 class="article-title font-serif" x-text="article.title"></h1>
+                  <div class="article-meta">
+                    <time class="meta-date" :datetime="article.created_at" x-text="fmtDate(article.created_at)"></time>
+                    <span class="meta-dot"></span>
+                    <span class="meta-text" x-text="fmtNum(article.word_count) + ' 词 · 约 ' + Math.max(1, Math.round(article.word_count / 220)) + ' 分钟'"></span>
+                    <span class="meta-dot"></span>
+                    <span class="meta-pill" x-text="formatLabel(article.original_format)"></span>
+                    <template x-if="article.source_url">
+                      <a :href="article.source_url" target="_blank" rel="noopener" class="meta-source">
+                        <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+                        <span>原文链接</span>
+                      </a>
+                    </template>
+                    <div class="flex-1"></div>
+                    <!-- 手动补录阅读词数（滚动到底部也会自动记录一次） -->
+                    <button x-show="!articleLogged"
+                            @click="markRead(true)"
+                            class="px-2.5 py-1 rounded-full border border-[color:var(--accent)] text-[color:var(--accent)] font-medium hover:bg-[color:var(--accent-soft)] transition-colors">
+                      读完打卡 ✓
+                    </button>
+                    <span x-show="articleLogged" class="text-[color:var(--accent)] font-medium">已记入今日进度 ✓</span>
+                  </div>
+                  <div class="article-title-rule"></div>
+                </header>
+
+                <!-- 杂志级富文本正文：段落行号 / 快捷菜单 / 小节标题 / 引用块 / 核心插图
+                     （data-paragraph-index 仅挂正文段落，为高亮与朗读引擎锚点） -->
+                <div class="reader-body reader-serif">
+                  <template x-for="p in paragraphs" :key="p.index">
+                    <div class="para-item">
+
+                      <!-- 核心插图：自适应宽度居中 + 圆角 + 优雅阴影 -->
+                      <template x-if="p.type === 'img'">
+                        <figure class="article-figure">
+                          <img :src="p.src" :alt="p.alt || ''" loading="lazy" decoding="async"
+                               @error="$el.closest('figure').classList.add('is-broken')">
+                          <figcaption x-show="p.alt" x-text="p.alt"></figcaption>
+                        </figure>
+                      </template>
+
+                      <!-- 小节标题 h2 -->
+                      <template x-if="p.type === 'h2'">
+                        <h2 class="article-h2" x-text="p.text"></h2>
+                      </template>
+
+                      <!-- 小节标题 h3 -->
+                      <template x-if="p.type === 'h3'">
+                        <h3 class="article-h3" x-text="p.text"></h3>
+                      </template>
+
+                      <!-- 引用块（双语对照 / 名句） -->
+                      <template x-if="p.type === 'blockquote'">
+                        <blockquote class="article-quote">
+                          <svg class="article-quote-mark" viewBox="0 0 24 24" fill="currentColor"><path d="M9.6 4C6 6.2 3.9 9.5 3.9 13.5c0 3.6 2.2 6.1 5.2 6.1 2.6 0 4.5-1.9 4.5-4.4 0-2.4-1.7-4.1-4-4.1-.4 0-.9.1-1 .1.3-2 2-4.4 4-5.7L9.6 4Zm10 0c-3.6 2.2-5.7 5.5-5.7 9.5 0 3.6 2.2 6.1 5.2 6.1 2.6 0 4.5-1.9 4.5-4.4 0-2.4-1.7-4.1-4-4.1-.4 0-.9.1-1 .1.3-2 2-4.4 4-5.7L19.6 4Z"/></svg>
+                          <div class="article-quote-body" x-text="p.text"></div>
+                        </blockquote>
+                      </template>
+
+                      <!-- 正文段落：行号 + 快捷菜单 + 朗读 / 划词锚点 -->
+                      <template x-if="!p.type || p.type === 'p'">
+                        <div class="para-row">
+                          <span class="para-gutter" x-text="p.index + 1"></span>
+                          <p :data-paragraph-index="p.index" x-text="p.text"></p>
+                          <div class="para-quickmenu" role="group" aria-label="段落快捷操作">
+                            <button class="qm-btn is-good" title="整段标记为好句" @click="markWholeParagraph(p, $event)">
+                              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+                            </button>
+                            <button class="qm-btn is-vocab" title="复制本段" @click="copyParagraph(p, $event)">
+                              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                            </button>
+                          </div>
+                        </div>
+                      </template>
+
+                      <!-- M7 双语对照：英文段落正下方的中文地道译文
+                           （略小字号 · 浅墨 #666 · 与英文段落呼吸对齐；
+                             data-paragraph-index 仅挂英文 <p>，译文为兄弟节点，
+                             高亮锚点与朗读 Overlay 的偏移坐标永不受影响） -->
+                      <template x-if="(!p.type || p.type === 'p') && bilingual && (bilingualMap[p.index] || bilingualLoading)">
+                        <div class="para-translation" :class="bilingualMap[p.index] ? '' : 'is-loading'"
+                             x-text="bilingualMap[p.index] || ''"></div>
+                      </template>
+                    </div>
+                  </template>
+                </div>
+
+                <!-- 文末 -->
+                <footer class="mt-14 pt-6 border-t border-[color:var(--border)] flex items-center justify-between text-xs text-[color:var(--muted)] max-w-[68ch] mx-auto">
+                  <span>— End of article —</span>
+                  <span x-show="articleLogged">已计入今日 <span x-text="fmtNum(article.word_count)"></span> 词</span>
+                </footer>
+              </article>
+            </template>
+          </div>
+
+          <!-- ---------------- 右栏：精读区（按需呼出 · 批注 + 生词卡片） ---------------- -->
+          <aside class="notes-column min-w-0" :class="notesOpen ? 'is-open' : ''">
+            <div class="lg:sticky lg:top-0 flex flex-col max-h-[calc(100vh-7.5rem)]">
+
+              <!-- 标签页：批注 / 生词 -->
+              <div class="flex items-center gap-2 px-0.5 pb-3 shrink-0">
+                <div class="flex p-[3px] rounded-[10px] bg-[color:var(--panel)] border border-[color:var(--border)]" role="tablist" aria-label="精读面板">
+                  <button @click="notesTab = 'notes'" role="tab" :aria-selected="notesTab === 'notes'"
+                          class="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-all"
+                          :class="notesTab === 'notes' ? 'bg-[color:var(--panel-solid)] shadow-sm text-[color:var(--fg-strong)]' : 'text-[color:var(--muted)] hover:text-[color:var(--fg)]'">
+                    批注
+                    <span class="min-w-[1.1rem] text-center px-1 rounded-full text-[10px] tabular-nums"
+                          :class="notesTab === 'notes' ? 'bg-[color:var(--accent-soft)] text-[color:var(--accent)]' : 'bg-[color:var(--panel-2)] text-[color:var(--muted)]'"
+                          x-text="annotations.length"></span>
+                  </button>
+                  <button @click="notesTab = 'vocab'" role="tab" :aria-selected="notesTab === 'vocab'"
+                          class="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-all"
+                          :class="notesTab === 'vocab' ? 'bg-[color:var(--panel-solid)] shadow-sm text-[color:var(--fg-strong)]' : 'text-[color:var(--muted)] hover:text-[color:var(--fg)]'">
+                    生词
+                    <span class="min-w-[1.1rem] text-center px-1 rounded-full text-[10px] tabular-nums"
+                          :class="notesTab === 'vocab' ? 'bg-[color:var(--accent-soft)] text-[color:var(--accent)]' : 'bg-[color:var(--panel-2)] text-[color:var(--muted)]'"
+                          x-text="articleVocab.length"></span>
+                  </button>
+                </div>
+                <div class="flex-1"></div>
+                <span class="text-[10px] text-[color:var(--muted)] font-medium" x-text="article ? '《' + (article.title.length > 14 ? article.title.slice(0, 14) + '…' : article.title) + '》' : ''"></span>
+              </div>
+
+              <!-- 卡片滚动区 -->
+              <div class="flex-1 overflow-y-auto note-scroll space-y-2.5 pr-0.5">
+
+                <!-- 未打开文章 -->
+                <template x-if="!article">
+                  <div class="note-card p-4 text-center">
+                    <p class="text-xs text-[color:var(--muted)] py-8 leading-relaxed">打开一篇文章后，<br>划选词句即可添加批注与生词。</p>
+                  </div>
+                </template>
+
+                <!-- ===== 批注 Tab ===== -->
+                <template x-if="article && notesTab === 'notes'">
+                  <div class="space-y-2.5">
+                    <template x-if="annotations.length === 0">
+                      <div class="note-card p-4 text-center">
+                        <p class="text-xs text-[color:var(--muted)] py-8 leading-relaxed">
+                          划选正文任意词句，在浮出的工具条中<br>选择 <span class="text-yellow-500 font-semibold">黄（生词）</span> /
+                          <span class="text-green-500 font-semibold">绿（长难句）</span> /
+                          <span class="text-blue-500 font-semibold">蓝（好句）</span>。
+                        </p>
+                      </div>
+                    </template>
+
+                    <template x-for="a in sortedNotes" :key="a.id">
+                      <div :id="'note-card-' + a.id"
+                           class="note-card relative group p-3.5 pl-4 cursor-pointer"
+                           :class="activeAnnotationId === a.id ? 'is-active' : ''"
+                           @click="focusHighlight(a)">
+                        <!-- 左缘状态色条 -->
+                        <span class="status-edge" :class="edgeClass(a.highlight_type)"></span>
+
+                        <div class="flex items-center gap-2">
+                          <span class="text-xs font-bold text-[color:var(--fg-strong)]" x-text="typeLabel(a.highlight_type)"></span>
+                          <span class="text-[10px] text-[color:var(--muted)] tabular-nums" x-text="'¶ ' + (a.paragraph_index + 1)"></span>
+                          <div class="flex-1"></div>
+                          <button @click.stop="deleteAnnotation(a)"
+                                  class="p-1 rounded-md text-[color:var(--muted)] opacity-0 group-hover:opacity-100 hover:text-red-500 hover:bg-red-500/10 transition-all shrink-0"
+                                  title="删除高亮与批注">
+                            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                          </button>
+                        </div>
+                        <p class="mt-2 text-sm font-serif italic leading-snug text-[color:var(--fg)] line-clamp-3"
+                           x-text="'“' + a.selected_text + '”'"></p>
+
+                        <!-- M3: 长难句 AI 语法拆解（结果缓存于 annotations.ai_analysis_json，零重复 Token） -->
+                        <template x-if="a.highlight_type === 'complex_sentence'">
+                          <div class="mt-2">
+                            <button @click.stop="toggleAI(a)"
+                                    class="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors"
+                                    :class="a.aiOpen
+                                      ? 'text-[color:var(--accent)] border-[color:var(--accent)] bg-[color:var(--accent-soft)]'
+                                      : 'text-[color:var(--muted)] border-[color:var(--border)] hover:text-[color:var(--accent)] hover:border-[color:var(--accent)]'">
+                              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+                              <span x-text="a.aiOpen ? '收起 AI 分析' : 'AI 语法拆解'"></span>
+                              <svg class="w-3 h-3 transition-transform" :class="a.aiOpen ? 'rotate-180' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                            </button>
+
+                            <!-- 加载骨架屏 -->
+                            <template x-if="a.aiOpen && a.aiLoading">
+                              <div class="mt-2 p-3 rounded-xl border border-[color:var(--border)] bg-[color:var(--panel)] space-y-2.5 animate-pulse">
+                                <div class="h-3 w-28 rounded bg-[color:var(--panel-2)]"></div>
+                                <div class="grid grid-cols-3 gap-2">
+                                  <div class="h-9 rounded-lg bg-[color:var(--panel-2)]"></div>
+                                  <div class="h-9 rounded-lg bg-[color:var(--panel-2)]"></div>
+                                  <div class="h-9 rounded-lg bg-[color:var(--panel-2)]"></div>
+                                </div>
+                                <div class="h-3 w-full rounded bg-[color:var(--panel-2)]"></div>
+                                <div class="h-3 w-11/12 rounded bg-[color:var(--panel-2)]"></div>
+                                <div class="h-3 w-4/5 rounded bg-[color:var(--panel-2)]"></div>
+                              </div>
+                            </template>
+
+                            <!-- 分析结果：S-V-O 主干 / 中文意译 / 从句分析 / 同义替换 -->
+                            <template x-if="a.aiOpen && !a.aiLoading && a.ai_analysis">
+                              <div class="mt-2 p-3 rounded-xl border border-[color:var(--border)] bg-[color:var(--panel)] space-y-3 fade-enter">
+                                <div class="flex items-center justify-between">
+                                  <span class="text-[10px] font-bold tracking-wider text-[color:var(--muted)] uppercase">S · V · O 主干</span>
+                                  <span x-show="a.ai_analysis.cached !== false"
+                                        class="text-[10px] px-1.5 py-0.5 rounded-full bg-[color:var(--panel-2)] text-[color:var(--muted)]">已缓存</span>
+                                </div>
+                                <div class="space-y-1.5 text-xs leading-relaxed">
+                                  <div class="flex gap-2 items-baseline">
+                                    <span class="shrink-0 w-5 text-center font-bold text-blue-500">S</span>
+                                    <span class="font-serif" x-text="a.ai_analysis.svo_breakdown.subject || '—'"></span>
+                                  </div>
+                                  <div class="flex gap-2 items-baseline">
+                                    <span class="shrink-0 w-5 text-center font-bold text-violet-500">V</span>
+                                    <span class="font-serif" x-text="a.ai_analysis.svo_breakdown.verb || '—'"></span>
+                                  </div>
+                                  <div class="flex gap-2 items-baseline">
+                                    <span class="shrink-0 w-5 text-center font-bold text-amber-500">O</span>
+                                    <span class="font-serif" x-text="a.ai_analysis.svo_breakdown.object || '—'"></span>
+                                  </div>
+                                </div>
+                                <div>
+                                  <p class="text-[10px] font-bold tracking-wider text-[color:var(--muted)] uppercase mb-1">中文意译</p>
+                                  <p class="text-xs leading-relaxed text-[color:var(--fg)]" x-text="a.ai_analysis.chinese_translation || '—'"></p>
+                                </div>
+                                <div>
+                                  <p class="text-[10px] font-bold tracking-wider text-[color:var(--muted)] uppercase mb-1">从句与修饰成分</p>
+                                  <p class="text-xs leading-relaxed text-[color:var(--fg)]" x-text="a.ai_analysis.clause_analysis || '—'"></p>
+                                </div>
+                                <div>
+                                  <p class="text-[10px] font-bold tracking-wider text-[color:var(--muted)] uppercase mb-1">同义替换 · Paraphrasing</p>
+                                  <ul class="space-y-1">
+                                    <template x-for="(p, idx) in (a.ai_analysis.paraphrases || [])" :key="a.id + '-para-' + idx">
+                                      <li class="flex gap-1.5 text-xs italic font-serif leading-relaxed text-[color:var(--muted)]">
+                                        <span class="not-italic text-[color:var(--accent)]">•</span>
+                                        <span x-text="p"></span>
+                                      </li>
+                                    </template>
+                                  </ul>
+                                </div>
+                              </div>
+                            </template>
+
+                            <!-- 错误与重试 -->
+                            <template x-if="a.aiOpen && !a.aiLoading && a.aiError">
+                              <div class="mt-2 p-3 rounded-xl bg-red-500/10 border border-red-500/30 space-y-2">
+                                <p class="text-xs text-red-500 leading-relaxed" x-text="a.aiError"></p>
+                                <button @click.stop="requestAI(a)"
+                                        class="px-2.5 py-1 rounded-lg border border-red-500/40 text-xs text-red-500 hover:bg-red-500/10 transition-colors">重试</button>
+                              </div>
+                            </template>
+                          </div>
+                        </template>
+
+                        <textarea :id="'note-textarea-' + a.id"
+                                  x-model="a.note_content"
+                                  @click.stop
+                                  @focus="activeAnnotationId = a.id"
+                                  @blur="saveNote(a)"
+                                  @keydown.enter.prevent="if (!$event.shiftKey) $event.target.blur()"
+                                  rows="2"
+                                  placeholder="写批注…（失焦或回车自动保存）"
+                                  class="mt-2 w-full text-xs leading-relaxed rounded-lg border border-[color:var(--border)] bg-[color:var(--panel)] px-2.5 py-2 resize-y mac-input"></textarea>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+
+                <!-- ===== 生词 Tab（当前文章的生词卡片） ===== -->
+                <template x-if="article && notesTab === 'vocab'">
+                  <div class="space-y-2.5">
+                    <template x-if="articleVocab.length === 0">
+                      <div class="note-card p-4 text-center">
+                        <p class="text-xs text-[color:var(--muted)] py-8 leading-relaxed">
+                          本文还没有生词。<br>划选单词并标记为<span class="text-yellow-500 font-semibold">生词（黄）</span>，<br>会自动收录到这里与生词本。
+                        </p>
+                      </div>
+                    </template>
+
+                    <template x-for="v in articleVocab" :key="'av-' + v.id">
+                      <div class="note-card relative group p-3.5 pl-4">
+                        <!-- 左缘状态色条（跟随掌握状态） -->
+                        <span class="status-edge" :class="statusEdgeClass(v.review_status)"></span>
+
+                        <div class="flex flex-wrap items-center gap-2">
+                          <span class="font-serif font-bold text-[15px] text-[color:var(--fg-strong)]" x-text="v.word"></span>
+                          <div class="flex-1"></div>
+                          <!-- 掌握状态指示 + 快速切换（0-未掌握 / 1-复习中 / 2-已掌握） -->
+                          <div class="flex items-center rounded-lg border border-[color:var(--border)] overflow-hidden" role="group" :aria-label="'标记 ' + v.word + ' 的掌握状态'">
+                            <template x-for="opt in vocabStatusOptions" :key="'av-' + v.id + '-st-' + opt.value">
+                              <button @click="setVocabStatus(v, opt.value)" :title="'标记为' + opt.label"
+                                      class="px-1.5 py-0.5 text-[10px] font-medium transition-colors"
+                                      :class="v.review_status === opt.value
+                                        ? (opt.value === 2 ? 'bg-green-500 text-white' : opt.value === 1 ? 'bg-blue-500 text-white' : 'bg-amber-500 text-white')
+                                        : 'text-[color:var(--muted)] hover:bg-[color:var(--panel-2)]'"
+                                      x-text="opt.label"></button>
+                            </template>
+                          </div>
+                        </div>
+
+                        <!-- 原句对照：点击定位到正文高亮 -->
+                        <p class="mt-2 text-xs italic font-serif leading-relaxed text-[color:var(--muted)] line-clamp-3 cursor-pointer hover:text-[color:var(--fg)] transition-colors"
+                           title="定位到正文原句"
+                           @click="locateVocab(v)"
+                           x-text="'“' + v.sentence_context + '”'"></p>
+
+                        <!-- 释义笔记预览（完整编辑请打开生词本抽屉） -->
+                        <p class="mt-1.5 text-[11px] leading-relaxed"
+                           :class="v.definition ? 'text-[color:var(--fg)]' : 'text-[color:var(--muted)] italic'"
+                           x-text="v.definition || '尚无释义笔记'"></p>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </aside>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================ -->
+  <!-- 划词悬浮工具条：macOS 毛玻璃浮岛 · 黄/绿/蓝三色微动效按钮           -->
+  <!-- + M7 即时翻译微卡片（划选单词 / 句子，自动呈现中文释义）            -->
+  <!-- ================================================================ -->
+  <div x-show="toolbar.show" x-cloak x-ref="toolbar" @mousedown.prevent
+       class="selection-toolbar fixed z-50"
+       :style="'left:' + toolbar.x + 'px; top:' + toolbar.y + 'px; transform: translateX(-50%)'"
+       role="toolbar" aria-label="划词标记工具条">
+    <div class="toolbar-main">
+      <button class="toolbar-btn is-vocab" title="加入生词本（黄色）" @click="markFromToolbar('vocab', $event)">
+        <span class="toolbar-dot bg-yellow-400"></span><span class="text-yellow-700 dark:text-yellow-200">生词</span>
+      </button>
+      <template x-if="pendingCapture">
+        <div class="flex items-center">
+          <button class="toolbar-btn is-complex" title="标记长难句（绿色）" @click="markFromToolbar('complex_sentence', $event)">
+            <span class="toolbar-dot bg-green-500"></span><span class="text-green-700 dark:text-green-200">长难句</span>
+          </button>
+          <button class="toolbar-btn is-good" title="标记好句（蓝色）" @click="markFromToolbar('good_sentence', $event)">
+            <span class="toolbar-dot bg-blue-500"></span><span class="text-blue-700 dark:text-blue-200">好句</span>
+          </button>
+          <div class="w-px h-5 bg-[color:var(--border-strong)] mx-1"></div>
+          <button class="toolbar-btn" title="添加批注（短选区记为生词，长选区记为长难句）" @click="createAnnotationSmart($event)">
+            <svg class="w-4 h-4 text-[color:var(--muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </button>
+        </div>
+      </template>
+    </div>
+
+    <!-- 即时翻译微卡片：加载中 shimmer → 译文 / 引擎徽标 -->
+    <div x-show="selTrans.show" x-cloak class="toolbar-translate" role="status" aria-label="划选内容即时翻译">
+      <div class="sel-trans-head">
+        <span class="sel-trans-tag">即时翻译</span>
+        <span x-show="selTrans.engine && !selTrans.loading" class="sel-trans-engine"
+              x-text="engineLabel(selTrans.engine) + (selTrans.cached ? ' · 缓存' : '')"></span>
+      </div>
+      <p class="sel-trans-src" x-text="selTrans.source"></p>
+      <p x-show="selTrans.loading" class="sel-trans-body is-loading">翻译中…</p>
+      <p x-show="!selTrans.loading && selTrans.text" class="sel-trans-body" x-text="selTrans.text"></p>
+      <p x-show="!selTrans.loading && selTrans.error" class="sel-trans-body is-error" x-text="selTrans.error"></p>
+    </div>
+  </div>
+
+  <!-- ================================================================ -->
+  <!-- 生词本抽屉（M3）：筛选 / 掌握状态标记 / 原句定位 / CSV 导出        -->
+  <!-- ================================================================ -->
+  <div x-show="showVocab" x-cloak class="fixed inset-0 z-50">
+    <div class="absolute inset-0 bg-black/40 backdrop-blur-[2px]" @click="showVocab = false"
+         x-transition.opacity></div>
+    <aside class="absolute right-0 top-0 h-full w-[24rem] max-w-[92vw] flex flex-col border-l border-[color:var(--border)] shadow-2xl"
+           style="background: var(--panel-solid);"
+           x-transition:enter="transition ease-out duration-200" x-transition:enter-start="translate-x-full" x-transition:enter-end="translate-x-0"
+           x-transition:leave="transition ease-in duration-150" x-transition:leave-start="translate-x-0" x-transition:leave-end="translate-x-full">
+      <div class="flex items-center justify-between px-5 h-14 border-b border-[color:var(--border)] shrink-0">
+        <h2 class="font-serif font-bold text-[color:var(--fg-strong)]">生词本
+          <span class="ml-1 text-xs font-normal text-[color:var(--muted)]" x-text="'共 ' + vocabTotal + ' 词'"></span>
+        </h2>
+        <button @click="showVocab = false" class="p-1.5 rounded-lg hover:bg-[color:var(--panel-2)] text-[color:var(--muted)]">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <!-- 筛选：文章 + 掌握状态 -->
+      <div class="px-4 py-3 border-b border-[color:var(--border)] space-y-2.5 shrink-0">
+        <select x-model="vocabFilterArticle" @change="onVocabFilterChange()"
+                class="w-full text-xs rounded-lg border border-[color:var(--border)] bg-[color:var(--panel)] px-2.5 py-2 mac-input">
+          <option value="all">全部文章</option>
+          <template x-for="a in articles" :key="'vopt-' + a.id">
+            <option :value="String(a.id)" x-text="a.title"></option>
+          </template>
+        </select>
+        <div class="flex items-center rounded-lg border border-[color:var(--border)] overflow-hidden text-xs" role="group" aria-label="掌握状态筛选">
+          <button @click="setVocabStatusFilter('all')"
+                  class="flex-1 px-2 py-1.5 font-medium transition-colors"
+                  :class="vocabFilterStatus === 'all' ? 'bg-[color:var(--accent)] text-white' : 'text-[color:var(--muted)] hover:bg-[color:var(--panel-2)]'">全部</button>
+          <template x-for="opt in vocabStatusOptions" :key="'vfilter-' + opt.value">
+            <button @click="setVocabStatusFilter(String(opt.value))"
+                    class="flex-1 px-2 py-1.5 font-medium transition-colors"
+                    :class="vocabFilterStatus === String(opt.value) ? 'bg-[color:var(--accent)] text-white' : 'text-[color:var(--muted)] hover:bg-[color:var(--panel-2)]'"
+                    x-text="opt.label"></button>
+          </template>
+        </div>
+      </div>
+
+      <!-- 生词列表 -->
+      <div class="flex-1 overflow-y-auto note-scroll p-3 space-y-2.5" style="background: var(--bg);">
+        <!-- 加载骨架 -->
+        <template x-if="vocabLoading">
+          <div class="space-y-2.5 animate-pulse">
+            <template x-for="i in 4" :key="'vsk-' + i">
+              <div class="p-3 rounded-xl border border-[color:var(--border)] space-y-2 bg-[color:var(--panel-solid)]">
+                <div class="h-4 w-24 rounded bg-[color:var(--panel-2)]"></div>
+                <div class="h-3 w-full rounded bg-[color:var(--panel-2)]"></div>
+                <div class="h-3 w-3/4 rounded bg-[color:var(--panel-2)]"></div>
+              </div>
+            </template>
+          </div>
+        </template>
+
+        <!-- 空状态 -->
+        <template x-if="!vocabLoading && vocabItems.length === 0">
+          <p class="text-center text-xs text-[color:var(--muted)] py-12 leading-relaxed">
+            生词本还是空的。<br>阅读时划选单词并标记为<span class="text-yellow-500 font-medium">生词（黄）</span>，<br>会自动收录到这里。
+          </p>
+        </template>
+
+        <template x-for="v in vocabItems" :key="v.id">
+          <div class="note-card p-3.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-serif font-semibold text-[color:var(--fg-strong)]" x-text="v.word"></span>
+              <div class="flex-1"></div>
+              <!-- 掌握状态：点击即更新（0-未掌握 / 1-复习中 / 2-已掌握） -->
+              <div class="flex items-center rounded-lg border border-[color:var(--border)] overflow-hidden" role="group" :aria-label="'标记 ' + v.word + ' 的掌握状态'">
+                <template x-for="opt in vocabStatusOptions" :key="v.id + '-st-' + opt.value">
+                  <button @click="setVocabStatus(v, opt.value)" :title="'标记为' + opt.label"
+                          class="px-1.5 py-0.5 text-[10px] font-medium transition-colors"
+                          :class="v.review_status === opt.value
+                            ? (opt.value === 2 ? 'bg-green-500 text-white' : opt.value === 1 ? 'bg-blue-500 text-white' : 'bg-amber-500 text-white')
+                            : 'text-[color:var(--muted)] hover:bg-[color:var(--panel-2)]'"
+                          x-text="opt.label"></button>
+                </template>
+              </div>
+            </div>
+            <!-- 原句对照：点击跳转文章并聚焦对应高亮 -->
+            <p class="mt-2 text-xs italic font-serif leading-relaxed text-[color:var(--muted)] line-clamp-3 cursor-pointer hover:text-[color:var(--fg)] transition-colors"
+               :title="v.article_title ? '定位到《' + v.article_title + '》中的原句' : ''"
+               @click="jumpToVocabSource(v)"
+               x-text="'“' + v.sentence_context + '”'"></p>
+            <!-- 释义笔记：失焦自动保存 -->
+            <textarea x-model="v.definition"
+                      @blur="saveVocabDefinition(v)"
+                      rows="2"
+                      placeholder="添加释义 / 笔记…（失焦自动保存）"
+                      class="mt-2 w-full text-xs leading-relaxed rounded-lg border border-[color:var(--border)] bg-[color:var(--bg)] px-2.5 py-2 resize-y mac-input"></textarea>
+            <p class="mt-1.5 text-[10px] text-[color:var(--muted)] truncate">
+              <span x-text="v.article_title || '未知文章'"></span> · <span x-text="fmtDate(v.created_at)"></span>
+            </p>
+          </div>
+        </template>
+
+        <!-- 加载更多 -->
+        <template x-if="!vocabLoading && vocabItems.length > 0 && vocabItems.length < vocabTotal">
+          <button @click="loadMoreVocab()"
+                  class="w-full py-2 rounded-xl border border-[color:var(--border)] text-xs text-[color:var(--muted)] hover:bg-[color:var(--panel-2)] hover:text-[color:var(--fg)] transition-colors">
+            加载更多（已显示 <span x-text="vocabItems.length"></span> / <span x-text="vocabTotal"></span>）
+          </button>
+        </template>
+      </div>
+
+      <!-- 导出 CSV -->
+      <div class="p-4 border-t border-[color:var(--border)] shrink-0">
+        <button @click="exportVocabCsv()" :disabled="vocabExporting || vocabTotal === 0"
+                class="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-white text-sm font-medium disabled:opacity-50 transition-all hover:brightness-105 active:scale-[0.99]"
+                style="background: linear-gradient(180deg, var(--accent-strong), var(--accent));">
+          <svg x-show="vocabExporting" class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+          <svg x-show="!vocabExporting" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+          <span x-text="vocabExporting ? '导出中…' : '导出 CSV（Excel / Anki 可直读）'"></span>
+        </button>
+        <p class="mt-2 text-[10px] text-[color:var(--muted)] text-center">带 UTF-8 BOM · 按当前筛选条件导出</p>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ================================================================ -->
+  <!-- 导入弹窗：URL 抓取 / 纯文本 / Markdown                            -->
+  <!-- ================================================================ -->
+  <div x-show="showImport" x-cloak class="fixed inset-0 z-50 flex items-start justify-center pt-[10vh] px-4">
+    <div class="absolute inset-0 bg-black/40 backdrop-blur-[2px]" @click="showImport = false" x-transition.opacity></div>
+    <div class="relative w-full max-w-2xl rounded-2xl border border-[color:var(--border)] shadow-2xl fade-enter"
+         style="background: var(--panel-solid); box-shadow: var(--shadow-float);"
+         role="dialog" aria-modal="true" aria-label="导入文章">
+      <div class="flex items-center justify-between px-6 h-14 border-b border-[color:var(--border)]">
+        <h2 class="font-serif font-bold text-[color:var(--fg-strong)]">导入文章</h2>
+        <button @click="showImport = false" class="p-1.5 rounded-lg hover:bg-[color:var(--panel-2)] text-[color:var(--muted)]">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <!-- 类型切换 -->
+      <div class="px-6 pt-5">
+        <div class="inline-flex p-1 rounded-xl bg-[color:var(--panel)] border border-[color:var(--border)]" role="tablist">
+          <template x-for="tab in importTabs" :key="tab.value">
+            <button @click="importTab = tab.value" role="tab"
+                    class="px-4 py-1.5 rounded-lg text-sm font-medium transition-colors"
+                    :class="importTab === tab.value ? 'bg-[color:var(--panel-solid)] shadow-sm text-[color:var(--fg-strong)]' : 'text-[color:var(--muted)] hover:text-[color:var(--fg)]'"
+                    x-text="tab.label"></button>
+          </template>
+        </div>
+      </div>
+
+      <form class="px-6 py-5 space-y-4" @submit.prevent="submitImport">
+        <!-- URL -->
+        <template x-if="importTab === 'url'">
+          <div class="space-y-4">
+            <div>
+              <label class="block text-xs font-semibold text-[color:var(--muted)] mb-1.5">文章链接</label>
+              <input type="url" id="import-first-input" required x-model="importForm.url" placeholder="https://www.bbc.com/news/..."
+                     class="w-full px-3.5 py-2.5 rounded-xl border border-[color:var(--border)] bg-[color:var(--panel)] text-sm mac-input">
+              <p class="mt-1.5 text-xs text-[color:var(--muted)]">将自动抓取网页并剔除广告、导航等冗余内容，仅保留正文与标题。</p>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-[color:var(--muted)] mb-1.5">自定义标题（可选）</label>
+              <input type="text" x-model="importForm.title" placeholder="留空则自动使用网页标题"
+                     class="w-full px-3.5 py-2.5 rounded-xl border border-[color:var(--border)] bg-[color:var(--panel)] text-sm mac-input">
+            </div>
+          </div>
+        </template>
+
+        <!-- 纯文本 / Markdown -->
+        <template x-if="importTab === 'text' || importTab === 'markdown'">
+          <div class="space-y-4">
+            <div>
+              <label class="block text-xs font-semibold text-[color:var(--muted)] mb-1.5">文章标题（可选）</label>
+              <input type="text" x-model="importForm.title"
+                     :placeholder="importTab === 'markdown' ? '留空则自动使用首个 # 一级标题' : '留空则取正文开头'"
+                     class="w-full px-3.5 py-2.5 rounded-xl border border-[color:var(--border)] bg-[color:var(--panel)] text-sm mac-input">
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-[color:var(--muted)] mb-1.5" x-text="importTab === 'markdown' ? 'Markdown 源码' : '纯文本内容'"></label>
+              <textarea x-model="importForm.content" required rows="10"
+                        :placeholder="importTab === 'markdown'
+                          ? '# Article Title\n\nPaste **Markdown** content here, blank lines separate paragraphs…'
+                          : 'Paste the article text here… blank lines separate paragraphs.'"
+                        class="w-full px-3.5 py-2.5 rounded-xl border border-[color:var(--border)] bg-[color:var(--panel)] text-sm font-mono leading-relaxed resize-y mac-input"></textarea>
+            </div>
+          </div>
+        </template>
+
+        <!-- 错误提示 -->
+        <p x-show="importError" x-cloak
+           class="flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-500 leading-relaxed">
+          <svg class="w-4 h-4 shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+          <span x-text="importError"></span>
+        </p>
+
+        <div class="flex items-center justify-end gap-3 pt-1">
+          <button type="button" @click="showImport = false"
+                  class="px-4 py-2 rounded-xl border border-[color:var(--border)] text-sm hover:bg-[color:var(--panel-2)] transition-colors bg-[color:var(--panel-solid)]">取消</button>
+          <button type="submit" :disabled="importing"
+                  class="flex items-center gap-2 px-5 py-2 rounded-xl text-white text-sm font-medium disabled:opacity-60 transition-all hover:brightness-105 active:scale-[0.98]"
+                  style="background: linear-gradient(180deg, var(--accent-strong), var(--accent));">
+            <svg x-show="importing" class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+            <span x-text="importing ? '解析中…' : (importTab === 'url' ? '抓取并导入' : '解析并导入')"></span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================================================================ -->
+  <!-- 全局提示 Toast：macOS 通知质感（底部居中 HUD，毛玻璃）             -->
+  <!-- M9：改用纯 CSS 动画出入场 —— Alpine 的 x-transition 会全局挂起    -->
+  <!-- $nextTick（holdNextTicks），转场被中断时将永久卡死关键 UI 调度。   -->
+  <!-- ================================================================ -->
+  <div x-show="toast.show" x-cloak class="toast-anchor fixed bottom-7 left-1/2 -translate-x-1/2 z-[70]">
+    <div class="toast-hud" :class="toast.type === 'error' ? 'is-error' : ''" role="status" aria-live="polite">
+      <svg x-show="toast.type !== 'error'" class="w-4 h-4 shrink-0 text-green-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21.801 10A10 10 0 1 1 17 3.335"/><path d="m9 11 3 3L22 4"/></svg>
+      <svg x-show="toast.type === 'error'" class="w-4 h-4 shrink-0 text-red-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+      <span x-text="toast.message"></span>
+    </div>
+  </div>
+
+  <!-- 朗读伴读光标为 #tts-overlay-active 图层（置于 .workspace-scroll 内，
+       由 reader_tts.js 定位驱动），零 DOM 侵入、跨 WebKit 通用 -->
+  <noscript>
+    <p style="text-align:center;padding:2rem;">EnglishReader 需要启用 JavaScript 才能运行。</p>
+  </noscript>
+</body>
+</html>

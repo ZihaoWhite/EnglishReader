@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>EnglishReader 0.8.0 · 双语排版与划词验证报告</title>
+<style>
+  body { font-family: "PingFang SC", "Hiragino Sans GB", sans-serif; background: #f6f5f1; color: #242424; margin: 0; padding: 40px 24px; }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  .sub { color: #666; font-size: 13px; margin-bottom: 28px; }
+  .card { background: #fff; border: 1px solid rgba(0,0,0,.08); border-radius: 14px; padding: 20px 24px; margin-bottom: 18px; box-shadow: 0 1px 2px rgba(15,20,30,.04), 0 6px 18px rgba(15,20,30,.05); }
+  .ok { color: #16a34a; font-weight: 700; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 99px; background: #eef4ff; color: #2261d8; margin-right: 6px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td, th { text-align: left; padding: 7px 10px; border-bottom: 1px solid #f0efe9; vertical-align: top; }
+  th { color: #8b877e; font-size: 12px; font-weight: 600; }
+  code { background: #f4f3ef; padding: 1px 6px; border-radius: 6px; font-size: 12px; }
+  .pair { margin: 10px 0; padding: 12px 14px; background: #fbfaf7; border-radius: 10px; border: 1px solid #f0efe9; }
+  .pair .en { font-family: ui-serif, Georgia, serif; font-size: 15px; line-height: 1.7; }
+  .pair .zh { font-size: 13px; line-height: 1.8; color: #666; margin-top: 6px; }
+  .pair .zh::before { content: "译文 "; font-size: 10px; color: #b6b1a5; letter-spacing: .1em; }
+  ul { margin: 8px 0; padding-left: 20px; font-size: 13px; line-height: 1.9; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>EnglishReader 0.8.0 · 验证报告</h1>
+  <div class="sub">划词选词根治（document 事件委托）· 中英双语对照排版 · 即时互译 · 朗读伴读光标 · 打包交付</div>
+
+  <div class="card">
+    <h2><span class="tag">一</span>划词选词 100% 修复 —— 告别 $refs 竞态</h2>
+    <table>
+      <tr><th style="width:240px">验证项</th><th>结果</th></tr>
+      <tr><td>事件绑定方式</td><td><span class="ok">✔ 已废弃</span> <code>$refs.readerBody</code> 直绑；mouseup / touchend 委托到 <code>document</code></td></tr>
+      <tr><td>正文区判定</td><td><span class="ok">✔</span> 回调内 <code>event.target.closest('.reader-body')</code>（DOM 就绪后判定，与初始化时序解耦）</td></tr>
+      <tr><td>选区非空即弹条</td><td><span class="ok">✔</span> <code>getSelection().toString().trim().length &gt; 0</code> → Range 矩形定位（实测落点 520,248 · 屏内）</td></tr>
+      <tr><td>双击选词 / 触屏 touchend</td><td><span class="ok">✔</span> 同一通道覆盖（140ms 兜底校验）</td></tr>
+      <tr><td>工具条自身点击</td><td><span class="ok">✔</span> <code>.closest('.selection-toolbar')</code> 排除，三色标记不受干扰</td></tr>
+      <tr><td>朗读中划词</td><td><span class="ok">✔ 新增</span> 伴读自动滚动时工具条跟随选区实时矩形；选区滚出视口后干净收起（修复测试中发现的伴读滚动误杀工具条问题）</td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2><span class="tag">二</span>中英双语对照沉浸排版（Bilingual Reading）</h2>
+    <table>
+      <tr><th style="width:240px">度量项</th><th>实测值</th><th>要求</th></tr>
+      <tr><td>顶栏「中/En」开关</td><td><span class="ok">✔</span> 胶囊按钮，开启态系统蓝点亮，状态持久化（localStorage）</td><td>✔</td></tr>
+      <tr><td>英文字号</td><td>18px</td><td>基准</td></tr>
+      <tr><td>中文字号</td><td>15.48px（0.86em）</td><td>略小字号 ✔</td></tr>
+      <tr><td>中文颜色</td><td>rgb(102,102,102) = <code>#666</code></td><td>浅墨 #666 ✔</td></tr>
+      <tr><td>中文字族</td><td>PingFang SC（macOS 原生）</td><td>优雅 ✔</td></tr>
+      <tr><td>呼吸对齐</td><td>英段下边距 27.9px + 译段上边距 −14.7px</td><td>紧贴英文段落 ✔</td></tr>
+      <tr><td>段落覆盖</td><td>68 / 68 段全部渲染，逐段随块渐进出现</td><td>✔</td></tr>
+    </table>
+    <div class="pair">
+      <div class="en">A library is a collection of books, and possibly other materials and media, that is available for use by its members and members of collaborating institutions.</div>
+      <div class="zh">图书馆是一本书以及可能的其他材料和媒介的收藏，可以供其成员和相关机构的成员使用。图书馆提供实体（纸质）或数字（电子）材料，并且可以是一个实际的地点、一个虚拟空间，或两者兼有。</div>
+    </div>
+    <div class="pair">
+      <div class="en">Libraries can vary widely in size and may be organised and maintained by public bodies, such as government, institutions, companies, or private individuals.</div>
+      <div class="zh">图书馆的规模可以有很大差异，可能由政府等公共机构、机构（如学校或博物馆）、企业或个人维护和组织。</div>
+    </div>
+    <div class="pair">
+      <div class="en">Library buildings often provide quiet areas for studying, as well as common areas for group study and collaboration.</div>
+      <div class="zh">图书馆建筑通常提供安静的学习区域，以及供小组学习和合作的公共区域。</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span class="tag">三</span>翻译服务与缓存（后端）</h2>
+    <ul>
+      <li><b>三级引擎自动降级</b>：LLM（OpenAI 协议，<code>.env</code> 可选）→ 微软 Bing/Edge 免 Key 在线引擎（实测 <span class="ok">引擎=edge</span>，语义级译文）→ 内置离线词典（230+ 词条 + 词形还原 + 句型直出，零网络兜底）。</li>
+      <li><b>译文质量校验</b>：原样回吐 / 英文残留超标 / 中文字符量不足 → 判不合格自动降级下一引擎。</li>
+      <li><b>SQLite 缓存表</b> <code>translation_cache</code>（SHA-1(方向|归一化原文) 寻址）：<span class="ok">二次访问 cached=true 秒回、零重复消耗</span>；离线降级产物不落库，网络恢复后自动重译升级质量。</li>
+      <li><b>接口</b>：<code>POST /api/translate/batch</code>（段落级，前端 8 段/块渐进加载）、<code>POST /api/translate/text</code>（划词）、<code>GET /api/translate/cache-stats</code>。</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2><span class="tag">四</span>划词即时翻译微卡片</h2>
+    <ul>
+      <li>划选单词 / 短语 / 句子，工具条下方自动展开毛玻璃微卡片：<span class="ok">✔</span>「即时翻译」标签 + 引擎徽标（LLM 精译 / Edge 引擎 / 离线词典 + 缓存标记）+ 原文摘录 + 中文释义。</li>
+      <li>实测：划选 <i>"A library is a collection of books…"</i> → <b>「图书馆是由书籍以及可能的其他材料和媒体组成的收藏，供其成员和相关机构的成员使用。」</b>（edge · 缓存命中）</li>
+      <li>单词走词典式 Gloss（如 <code>government → n. 政府；治理</code>、<code>empathy → n. 共情；同理心</code>）；会话级去重，同词句重复划选零往返。</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2><span class="tag">五</span>朗读伴读与发音人</h2>
+    <ul>
+      <li><b>Overlay 伴读光标 × 双语排版</b>：<span class="ok">✔</span> 光标按英文原句 Range 定位（实测与句子矩形偏差 top −3px / left −6px，恰为设计内边距），中文译本为兄弟节点、不参与偏移计算，双语下高亮依旧精准。</li>
+      <li><b>默认发音人</b>：<span class="ok">✔</span> 固定 <code>en-US-AriaNeural</code>（自然情感女声），前端默认值 / 后端白名单 / 朗读设置面板三处一致。</li>
+      <li>伴读光标在布局回流（开关注双栏、字号、侧栏折叠）后由 <code>ttsRefresh</code> 重定位，$refs 缺失时直接查 <code>.workspace-scroll</code> 兜底（零竞态）。</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2><span class="tag">六</span>打包交付</h2>
+    <ul>
+      <li>产物：<code>dist/EnglishReader-0.8.0.dmg</code>（版本号自动从 main.py 读取）+ <code>dist/EnglishReader.app</code>。</li>
+      <li>新增资产版本指纹 <code>?v=0.8.0</code>：安装版升级后 WKWebView 不再命中旧 JS/CSS 缓存。</li>
+      <li>数据目录仍为 .app 同级 <code>data/</code>，翻译缓存随盘迁移。</li>
+    </ul>
+  </div>
+</div>
+</body>
+</html>

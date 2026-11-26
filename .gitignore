@@ -1,0 +1,48 @@
+# =========================================================================
+# EnglishReader — Git 忽略规则
+# 原则：仓库只含源码与文档；数据、密钥、虚拟环境、打包产物绝不入库。
+# =========================================================================
+
+# ----- 动态持久化数据（SQLite 库 / TTS 缓存 / 导出备份，随盘迁移不入库）-----
+data/
+
+# ----- 环境变量与密钥（API Key 等，绝不入库）-----
+.env
+.env.*
+!.env.example
+
+# ----- Python 运行产物 -----
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+.python-version
+
+# ----- PyInstaller 打包产物 -----
+build/
+dist/
+*.spec
+
+# ----- macOS 系统文件 -----
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+Icon?
+
+# ----- Windows 系统文件 -----
+Thumbs.db
+Desktop.ini
+
+# ----- 编辑器 / IDE -----
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# ----- 日志与临时文件 -----
+*.log
+*.tmp
