@@ -112,6 +112,7 @@ def main() -> int:
         width=WINDOW_WIDTH,
         height=WINDOW_HEIGHT,
         min_size=WINDOW_MIN_SIZE,
+        text_select=True,     # 允许原生文本选择（pywebview 默认禁用，否则无法划词取词/复制）
         zoomable=True,        # 原生缩放（Cmd/Ctrl + 滚轮、手势）
         vibrancy=True,        # macOS Vibrancy 毛玻璃背景（其他平台自动忽略）
     )
