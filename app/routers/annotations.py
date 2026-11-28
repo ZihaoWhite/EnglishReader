@@ -22,6 +22,7 @@ from app.models import (
     success,
     to_iso,
 )
+from app.services.vocab_matcher import lemma as derive_lemma
 
 router = APIRouter(prefix="/api/annotations", tags=["annotations"])
 
@@ -113,10 +114,16 @@ def create_annotation(payload: AnnotationCreateRequest):
         sentence_context = extract_sentence_context(paragraph_text, start, end) or paragraph_text
         vocab_id = execute(
             """
-            INSERT INTO vocabulary (annotation_id, article_id, word, sentence_context)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO vocabulary (annotation_id, article_id, word, lemma, sentence_context)
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (annotation_id, payload.article_id, payload.selected_text.strip(), sentence_context),
+            (
+                annotation_id,
+                payload.article_id,
+                payload.selected_text.strip(),
+                derive_lemma(payload.selected_text.strip()),
+                sentence_context,
+            ),
         )
 
     row = fetch_one("SELECT * FROM annotations WHERE id = ?", (annotation_id,))

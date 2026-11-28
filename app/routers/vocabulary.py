@@ -22,6 +22,8 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from app.database import execute, execute_returning_rowcount, fetch_all, fetch_one
 from app.models import VocabularyCreateRequest, VocabularyUpdateRequest, success, to_iso
 from app.services import export_service
+from app.services.vocab_matcher import lemma as derive_lemma
+from app.services.vocab_matcher import lemma_variants as vocab_lemma_variants
 
 router = APIRouter(prefix="/api/vocabulary", tags=["vocabulary"])
 
@@ -128,15 +130,61 @@ def create_vocabulary(payload: VocabularyCreateRequest):
         row = fetch_one(f"{_SELECT_SQL} WHERE v.id = ?", (existing["id"],))
         return success(data=_row_to_dict(row), message="Vocabulary already exists")
 
+    # Sprint B：入库时自动填充词元原型（轻量词形还原，保守策略）
     new_id = execute(
         """
-        INSERT INTO vocabulary (article_id, word, sentence_context, definition)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO vocabulary (article_id, word, lemma, sentence_context, definition)
+        VALUES (?, ?, ?, ?, ?)
         """,
-        (payload.article_id, word, payload.sentence_context.strip(), payload.definition.strip()),
+        (
+            payload.article_id,
+            word,
+            derive_lemma(word),
+            payload.sentence_context.strip(),
+            payload.definition.strip(),
+        ),
     )
     row = fetch_one(f"{_SELECT_SQL} WHERE v.id = ?", (new_id,))
     return success(data=_row_to_dict(row), message="Vocabulary created")
+
+
+# ---------------------------------------------------------------------------
+# GET /api/vocabulary/lemmas —— 旧词复现词元集合（Sprint B · 功能 4）
+# ---------------------------------------------------------------------------
+@router.get("/lemmas")
+def get_vocabulary_lemmas():
+    """返回生词本中「未掌握 / 复习中」词汇的词形集合与释义摘要。
+
+    供前端打开任意文章时扫描正文、为旧词加上复现虚线高亮：
+    - lemma 集合含每个生词的词面小写与词元原型（lemma_variants）；
+    - 已掌握（review_status = 2）的词汇不再参与复现刺激；
+    - definition 摘要截断至 120 字符，控制响应体积。
+    """
+    rows = fetch_all(
+        """
+        SELECT word, lemma, definition, review_status
+        FROM vocabulary
+        WHERE review_status IN (0, 1)
+        """
+    )
+
+    # 词形（小写）→ 释义摘要 与 原词展示 的映射；同词形多条取最新释义
+    variants: dict[str, str] = {}
+    for row in rows:
+        gloss = (row["definition"] or "").strip()[:120]
+        surface = (row["word"] or "").strip().lower()
+        base = (row["lemma"] or "").strip().lower() or surface
+        if surface:
+            variants[surface] = gloss
+        if base and base != surface:
+            variants[base] = gloss
+        # 补充该词经词形还原器能产生的全部变体（反向覆盖：词条存的是原型时
+        # 也能命中正文里的屈折形式，如词条 "study" 命中文中 "studies"）
+        for form in vocab_lemma_variants(surface):
+            variants.setdefault(form, gloss)
+
+    return success(data={"lemmas": sorted(variants.keys()), "glosses": variants})
+
 
 
 # ---------------------------------------------------------------------------

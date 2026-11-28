@@ -56,6 +56,7 @@ const ReaderTTS = (() => {
     voice: 'en-US-AriaNeural',
     mode: 'neural',      // 'neural' 微软神经语音 | 'local' 本地 Web Speech 降级
     supported: true,     // 播放由服务端音频流承担，始终可用
+    loopSentence: false, // Sprint B：单句循环复读（当前句播完自动重播）
   };
 
   // 取消代数：playAt / speakLocalFrom / stop 时自增，过期回调一律忽略
@@ -349,6 +350,11 @@ const ReaderTTS = (() => {
     audioEl = a;
     a.onended = () => {
       if (gen !== generation || !state.playing || state.paused) return;
+      // Sprint B 单句循环：当前句播完自动重播，不推进游标
+      if (state.loopSentence) {
+        playAt(i);
+        return;
+      }
       playAt(i + 1);
     };
     a.onerror = () => {
@@ -429,6 +435,11 @@ const ReaderTTS = (() => {
       utterance.pitch = 1.0;
       utterance.onend = () => {
         if (gen !== generation || !state.playing || state.paused) return;
+        // Sprint B 单句循环：本地降级引擎同样生效
+        if (state.loopSentence) {
+          speakIndex(idx);
+          return;
+        }
         speakIndex(idx + 1);
       };
       utterance.onerror = () => {
@@ -544,6 +555,26 @@ const ReaderTTS = (() => {
     emitState();
   }
 
+  /** Sprint B 单句循环开关：开启后当前句播完自动重播；播放中切换立即以新规则生效。 */
+  function setLoopSentence(enabled) {
+    state.loopSentence = !!enabled;
+    emitState();
+    return state.loopSentence;
+  }
+
+  /** Sprint B 重读当前句（R 键）：从当前句头重新播放；未播放时相当于从头开始。 */
+  function replayCurrent() {
+    if (!state.playlist.length) return false;
+    if (state.playing && !state.paused) {
+      // 播放中：重读当前句（重置 generation，废弃一切在途回调）
+      if (state.mode === 'local') speakLocalFrom(state.cursor);
+      else playAt(state.cursor);
+      return true;
+    }
+    play(state.cursor);
+    return true;
+  }
+
   /** 当前句（供高亮层定位）。 */
   function current() {
     return state.playlist[state.cursor] || null;
@@ -593,6 +624,8 @@ const ReaderTTS = (() => {
     stop,
     setRate,
     setVoice,
+    setLoopSentence,
+    replayCurrent,
     current,
     cursorOfParagraph,
     highlightCurrent,

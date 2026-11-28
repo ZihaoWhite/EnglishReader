@@ -54,6 +54,7 @@ echo "==> [2/6] 校验依赖（requirements.txt 含 pywebview / pyinstaller）"
 # [3/6] PyInstaller 打包（onedir .app，注入专属图标与 Bundle ID）
 # -------------------------------------------------------------------------
 echo "==> [3/6] PyInstaller 打包（首次约 2-5 分钟）"
+echo "    （Sprint A 起 PDF/EPUB 解析依赖 pymupdf / ebooklib 随包收集）"
 "$PY" -m PyInstaller \
   --noconfirm \
   --clean \
@@ -64,6 +65,8 @@ echo "==> [3/6] PyInstaller 打包（首次约 2-5 分钟）"
   --add-data "static:static" \
   --collect-submodules webview \
   --collect-submodules edge_tts \
+  --collect-submodules ebooklib \
+  --collect-all pymupdf \
   --hidden-import main \
   --hidden-import config \
   desktop.py

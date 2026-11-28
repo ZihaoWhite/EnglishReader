@@ -25,7 +25,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="EnglishReader",
         description="本地英文精读与生词本应用（零编译 · 即插即拔）",
-        version="0.9.0",
+        version="1.1.0",
         docs_url="/docs",
         redoc_url=None,
     )

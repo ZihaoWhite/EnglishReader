@@ -63,6 +63,8 @@ const LS_TTS_VOICE = 'er.ttsVoice.v2';       // 朗读发音人：Azure Neural i
 const LS_TTS_VOICE_LEGACY = 'er.ttsVoice';   // 旧版发音人键：启动时一次性清除残留缓存
 const LS_TTS_LANG = 'er.ttsLang';            // 更早的旧版键（'en-US'/'en-GB'）：仅用于一次性清除
 const LS_BILINGUAL = 'er.bilingual';         // M7：'1' 中英双语对照排版开启 | 缺失关闭
+const LS_BLIND = 'er.blind';                 // Sprint B：'1' 盲听遮罩模式开启 | 缺失关闭
+const LS_TTS_LOOP = 'er.ttsLoop';            // Sprint B：'1' 单句循环复读开启 | 缺失关闭
 
 function todayKey() {
   const d = new Date();
@@ -141,6 +143,21 @@ function readerApp() {
     bilingualMap: {},          // paragraph_index -> 中文译文
     _selTransCache: null,      // { key, text, engine } 划词译文会话级去重
 
+    // 盲听遮罩模式（Sprint B · 功能 3）：英文正文模糊，正在朗读的句子除外
+    blindMode: false,
+    _blindPeekTimer: null,     // 点击段落临时揭开的定时器
+
+    // 单句循环复读（Sprint B · 功能 3）：当前句播完自动重播
+    ttsLoop: false,
+
+    // 旧词复现（Sprint B · 功能 4）：生词本词形集合与释义摘要
+    recurrLemmaSet: new Set(), // 词形（小写）集合
+    recurrGlosses: {},         // 词形 -> 释义摘要
+    recurrLemmasLoaded: false,
+    recurrCount: 0,            // 当前文章命中的旧词数（顶部徽标）
+    recurrTip: { show: false, word: '', gloss: '', x: 0, y: 0 },
+    _recurrTipTimer: null,
+
     // 划词即时翻译微卡片（M7）
     selTrans: { show: false, loading: false, source: '', text: '', engine: '', cached: false, error: '' },
     _selTransSeq: 0,           // 过期响应丢弃代数（连续划选只认最后一次）
@@ -167,6 +184,7 @@ function readerApp() {
     // 导入
     importTabs: [
       { value: 'url', label: '网页 URL' },
+      { value: 'file', label: '本地文件' },
       { value: 'text', label: '纯文本' },
       { value: 'markdown', label: 'Markdown' },
     ],
@@ -174,6 +192,18 @@ function readerApp() {
     importForm: { url: '', title: '', content: '' },
     importing: false,
     importError: '',
+
+    // 本地文件上传（Sprint A · 功能 2）
+    importFile: null,          // 待上传 File 对象
+    fileDragover: false,       // 拖拽悬停态（高亮上传框）
+
+    // 剪贴板链接监听（Sprint A · 功能 5）
+    clipboardTip: { show: false, url: '' },
+    _clipboardTimer: null,
+    _lastClipboardUrl: '',     // 会话内已提示过的链接（不重复打扰）
+
+    // 阅读区平滑滚动锚点（J/K 键盘流）
+    _scrollAnchor: null,
 
     // Toast
     toast: { show: false, message: '', type: 'success' },
@@ -191,6 +221,14 @@ function readerApp() {
       this.sidebarCollapsed = localStorage.getItem(LS_SIDEBAR) === '1';
       this.notesOpen = localStorage.getItem(LS_NOTES) === '1';
       this.bilingual = localStorage.getItem(LS_BILINGUAL) === '1';
+      this.blindMode = localStorage.getItem(LS_BLIND) === '1';
+      this.ttsLoop = localStorage.getItem(LS_TTS_LOOP) === '1';
+      if (this.ttsSupported) ReaderTTS.setLoopSentence(this.ttsLoop);
+      // 盲听模式：body 类挂载(CSS 选择器锚点)
+      if (this.blindMode) document.body.classList.add('blind-listening');
+      this.$watch('blindMode', (on) => {
+        document.body.classList.toggle('blind-listening', !!on);
+      });
 
       // 2. 恢复/初始化今日进度（M3：后端记账；localStorage 旧数据自动迁移）
       await this.migrateLocalDaily();
@@ -211,6 +249,10 @@ function readerApp() {
       await this.loadArticles();
       this.refreshVocabCount();
       window.addEventListener('keydown', (e) => this.onGlobalKeydown(e));
+      // Sprint A：窗口重获焦点时安全嗅探剪贴板链接（权限不允许时静默）
+      window.addEventListener('focus', () => this.sniffClipboardLink());
+      // Sprint A：阅读区整页拖拽 .epub / .pdf 文件直接进入导入
+      this.setupReaderDragImport();
 
       // 5. 沉浸式朗读引擎（M6）：恢复语速 / 发音人偏好并接线回调
       this.ttsSupported = ReaderTTS.state.supported;
@@ -233,16 +275,34 @@ function readerApp() {
           // 伴读光标在任何初始化时序下都不会丢锚（零 $refs 竞态）。
           const sc = this.$refs.readerScroll || document.querySelector('.workspace-scroll');
           ReaderTTS.highlightCurrent(sc);
+          // Sprint B 盲听：标记正在朗读的段落（豁免模糊遮罩，跟随朗读核对）
+          const sentence = ReaderTTS.current();
+          if (sentence) {
+            document.querySelectorAll('.reader-body .tts-now-speaking').forEach((el) => {
+              el.classList.remove('tts-now-speaking');
+            });
+            const para = document.querySelector(`[data-paragraph-index="${sentence.paraIndex}"]`);
+            if (para) para.classList.add('tts-now-speaking');
+          }
         };
         ReaderTTS.onStateChange = () => {
           this.ttsPlaying = ReaderTTS.state.playing;
           this.ttsPaused = ReaderTTS.state.paused;
+          // 停止 / 暂停时清理朗读段落标记（暂停保持豁免便于核对，停止则还原遮罩）
+          if (!ReaderTTS.state.playing) {
+            document.querySelectorAll('.reader-body .tts-now-speaking').forEach((el) => {
+              el.classList.remove('tts-now-speaking');
+            });
+          }
         };
         ReaderTTS.onNotice = (message) => this.showToast(message, 'error');
       }
 
       // 6. 划词高亮引擎：注入配置并绑定 mouseup / touchend 选区事件（M2）
       this.configureHighlighter();
+
+      // Sprint B：预载旧词复现词元集合（书库为空时静默跳过）
+      this.loadRecurrLemmas();
 
       // 布局变化（侧栏折叠 / 精读栏开合 / 双语开关）引起正文回流时，伴读光标重新定位
       this.$watch('sidebarCollapsed', () => this.ttsRefresh());
@@ -253,6 +313,137 @@ function readerApp() {
       if (this.articles.length > 0) {
         this.openArticle(this.articles[0].id);
       }
+    },
+
+    // ------------------------------------------------------------------
+    // 旧词复现（Sprint B · 功能 4）：生词本词形跨文章自动虚线标出
+    // ------------------------------------------------------------------
+    /** 载入未掌握/复习中生词的词形集合（应用启动后调用一次，标记生词后增量刷新）。 */
+    async loadRecurrLemmas() {
+      try {
+        const res = await fetch('/api/vocabulary/lemmas');
+        if (!res.ok) return;
+        const body = await res.json();
+        const d = body.data || {};
+        this.recurrLemmaSet = new Set(d.lemmas || []);
+        this.recurrGlosses = d.glosses || {};
+        this.recurrLemmasLoaded = true;
+        // 文章已打开：立即重渲染旧词标记
+        if (this.article && this.paragraphs.length) {
+          this.scheduleUi(() => this.renderRecurrMarks());
+          this.countRecurrWords();
+        }
+      } catch (_) { /* 静默：旧词复现为增强功能，失败不影响主流程 */ }
+    },
+
+    /** 扫描当前文章全部正文段落，为命中旧词的单词包上复现虚线 <span>。 */
+    renderRecurrMarks() {
+      if (!this.recurrLemmaSet.size || !this.paragraphs.length) return;
+      for (const p of this.textParagraphs) {
+        const el = Highlighter.config && document.querySelector(`[data-paragraph-index="${p.index}"]`);
+        if (!el) continue;
+        this.renderRecurrParagraph(el, p.text);
+      }
+      this.countRecurrWords();
+    },
+
+    /** 单段落旧词复现渲染：与三色 <mark> 共存（mark 优先，span 不嵌套 mark）。 */
+    renderRecurrParagraph(paraEl, paragraphText) {
+      if (!paraEl || !paragraphText) return;
+      // 已渲染过 / 含三色 mark 的段落跳过深扫（mark 内部不动，避免破坏批注锚点）
+      if (paraEl.querySelector('mark[data-annotation-id]')) return;
+      if (paraEl.querySelector('span.recurr-word')) return;
+
+      const hits = [];
+      const re = /[A-Za-z]+(?:['’-][A-Za-z]+)*/g;
+      let m;
+      while ((m = re.exec(paragraphText)) !== null) {
+        const low = m[0].toLowerCase();
+        if (this.recurrLemmaSet.has(low) || this._recurrLemma(low)) {
+          hits.push({ start: m.index, end: m.index + m[0].length, word: m[0] });
+        }
+      }
+      if (!hits.length) return;
+
+      const fragment = document.createDocumentFragment();
+      let pos = 0;
+      for (const h of hits) {
+        if (h.start > pos) fragment.appendChild(document.createTextNode(paragraphText.slice(pos, h.start)));
+        const span = document.createElement('span');
+        span.className = 'recurr-word';
+        span.setAttribute('data-recurr-word', h.word.toLowerCase());
+        span.textContent = h.word;
+        fragment.appendChild(span);
+        pos = h.end;
+      }
+      if (pos < paragraphText.length) {
+        fragment.appendChild(document.createTextNode(paragraphText.slice(pos)));
+      }
+      paraEl.textContent = '';
+      paraEl.appendChild(fragment);
+    },
+
+    /** 词形归并客户端兜底：与后端 vocab_matcher 同规则的轻量子集。 */
+    _recurrLemmaCache: {},
+    _recurrLemma(word) {
+      if (this._recurrLemmaCache[word] !== undefined) return this._recurrLemmaCache[word];
+      let result = word;
+      const rules = [
+        [/ies$/, (w) => w.slice(0, -3) + 'y'],
+        [/ves$/, (w) => w.slice(0, -3) + 'f'],
+        [/(boxes|watches|ches|shes|xes)$/, (w) => w.slice(0, -2)],
+        [/ied$/, (w) => w.slice(0, -3) + 'y'],
+        [/([^aeiou])\1ed$/, (w) => w.slice(0, -3)],          // stopped → stop
+        [/eed$/, (w) => w],                                   // agreed 保守
+        [/ed$/, (w) => (w.slice(0, -1) || w)],                // loved → love
+        [/([^aeiou])\1ing$/, (w) => w.slice(0, -4)],          // running → run
+        [/ing$/, (w) => (w.slice(0, -3) + 'e')],              // making → make
+        [/iest$/, (w) => w.slice(0, -4) + 'y'],
+        [/ier$/, (w) => w.slice(0, -3) + 'y'],
+        [/est$/, (w) => w.slice(0, -3)],
+        [/er$/, (w) => w.slice(0, -2)],
+        [/ily$/, (w) => w.slice(0, -4) + 'y'],
+        [/ly$/, (w) => w.slice(0, -2)],
+        [/s$/, (w) => (w.endsWith('ss') ? w : w.slice(0, -1))],
+      ];
+      for (const [re2, fn] of rules) {
+        if (re2.test(word)) {
+          const cand = fn(word);
+          if (cand && cand !== word && this.recurrLemmaSet.has(cand)) {
+            result = cand;
+            break;
+          }
+        }
+      }
+      this._recurrLemmaCache[word] = this.recurrLemmaSet.has(result) ? result : null;
+      return this._recurrLemmaCache[word];
+    },
+
+    /** 统计当前文章命中旧词数（顶部徽标 + 空状态提示）。 */
+    countRecurrWords() {
+      this.recurrCount = document.querySelectorAll('.reader-body span.recurr-word').length;
+    },
+
+    /** 悬停 / 点击旧词：轻提示过往释义（recurrTip 浮层）。 */
+    showRecurrTip(event) {
+      const span = event.target && event.target.closest
+        ? event.target.closest('span.recurr-word')
+        : null;
+      if (!span) return false;
+      const word = span.getAttribute('data-recurr-word') || span.textContent.trim().toLowerCase();
+      const gloss = this.recurrGlosses[word]
+        || this.recurrGlosses[this._recurrLemma(word) || '']
+        || '（暂无释义笔记）';
+      const rect = span.getBoundingClientRect();
+      this.recurrTip = { show: true, word: span.textContent.trim(), gloss, x: rect.left + rect.width / 2, y: rect.top };
+      clearTimeout(this._recurrTipTimer);
+      this._recurrTipTimer = setTimeout(() => { this.recurrTip.show = false; }, 3600);
+      return true;
+    },
+
+    hideRecurrTip() {
+      this.recurrTip.show = false;
+      clearTimeout(this._recurrTipTimer);
     },
 
     // ------------------------------------------------------------------
@@ -351,21 +542,112 @@ function readerApp() {
 
     // ------------------------------------------------------------------
     // 桌面快捷键：⌘B 折叠侧栏 / ⌘K 搜索 / ⌘N 导入
+    // Sprint A 纯键盘流（输入框聚焦时自动屏蔽）：
+    //   Space 播放/暂停朗读 · J/K 平滑滚动 · T 双语对照 · B 书库栏
     // ------------------------------------------------------------------
     onGlobalKeydown(e) {
+      const target = e.target;
+      const editable = target && (
+        target.isContentEditable
+        || ['INPUT', 'TEXTAREA', 'SELECT'].includes((target.tagName || '').toUpperCase())
+      );
+
+      // ⌘ 组合键任何情况下可用（含输入框内）
       const mod = e.metaKey || e.ctrlKey;
-      if (!mod) return;
+      if (mod) {
+        const key = (e.key || '').toLowerCase();
+        if (key === 'b') {
+          e.preventDefault();
+          this.toggleSidebar();
+        } else if (key === 'k') {
+          e.preventDefault();
+          this.focusSearch();
+        } else if (key === 'n') {
+          e.preventDefault();
+          this.openImport();
+        }
+        return;
+      }
+
+      // 纯单键快捷键：输入框 / 下拉 / 内容可编辑元素聚焦时自动屏蔽
+      if (editable || e.altKey) return;
+      // 弹层（导入弹窗 / 生词本）打开时同样屏蔽，避免误触发朗读与滚动
+      if (this.showImport || this.showVocab) return;
+
+      // Space：播放 / 暂停朗读（e.code 判定，兼容各键盘布局）
+      if (e.code === 'Space') {
+        e.preventDefault();   // 阻止页面滚动默认行为
+        if (this.ttsSupported && this.article) this.ttsToggle();
+        return;
+      }
+
       const key = (e.key || '').toLowerCase();
+
+      // J / K：向下 / 向上平滑滚动一段（J=vim 向下约定）
+      if (key === 'j' || key === 'k') {
+        e.preventDefault();
+        this.scrollByParagraph(key === 'j' ? 1 : -1);
+        return;
+      }
+
+      // T：开启 / 关闭中英双语对照
+      if (key === 't') {
+        e.preventDefault();
+        if (this.article) this.toggleBilingual();
+        return;
+      }
+
+      // B：展开 / 收起左侧书库栏（与 ⌘B 同效的单键变体）
       if (key === 'b') {
         e.preventDefault();
         this.toggleSidebar();
-      } else if (key === 'k') {
-        e.preventDefault();
-        this.focusSearch();
-      } else if (key === 'n') {
-        e.preventDefault();
-        this.openImport();
       }
+    },
+
+    /** Sprint B 单句循环开关（L 键 / 顶栏按钮共用）。 */
+    toggleTtsLoop() {
+      this.ttsLoop = !this.ttsLoop;
+      localStorage.setItem(LS_TTS_LOOP, this.ttsLoop ? '1' : '0');
+      ReaderTTS.setLoopSentence(this.ttsLoop);
+      this.showToast(this.ttsLoop
+        ? '单句循环已开启：当前句播完自动重播（R 键立即重读）'
+        : '单句循环已关闭');
+    },
+
+    /** Sprint B 盲听遮罩开关：英文正文模糊，正在朗读的句子临时清晰。 */
+    toggleBlindMode() {
+      this.blindMode = !this.blindMode;
+      localStorage.setItem(LS_BLIND, this.blindMode ? '1' : '0');
+      this.showToast(this.blindMode
+        ? (this.bilingual ? '盲听模式已开启：看中文听英文' : '盲听模式已开启：英文已遮罩，跟随朗读核对')
+        : '盲听模式已关闭');
+    },
+
+    /** 盲听模式下点击段落临时揭开 3 秒核对（peek）。 */
+    blindPeek(event) {
+      if (!this.blindMode) return false;
+      const para = event && event.target && event.target.closest
+        ? event.target.closest('.reader-body [data-paragraph-index]')
+        : null;
+      if (!para) return false;
+      document.body.classList.add('blind-peeking');
+      clearTimeout(this._blindPeekTimer);
+      this._blindPeekTimer = setTimeout(() => {
+        document.body.classList.remove('blind-peeking');
+      }, 3000);
+      return true;
+    },
+
+    /** J/K 平滑滚动：以视口高度的 ~0.85 为一步，锚定最近段落边界，
+     *  让跨「段」阅读节奏自然，且不会落在段落行中间打断视线。 */
+    scrollByParagraph(direction) {
+      const sc = this.$refs.readerScroll || document.querySelector('.workspace-scroll');
+      if (!sc) return;
+      const step = Math.max(180, sc.clientHeight * 0.85);
+      const target = sc.scrollTop + direction * step;
+      sc.scrollTo({ top: target, behavior: 'smooth' });
+      // 朗读伴读光标在滚动后重新校准位置（不改变播放状态）
+      this.scheduleUi(() => this.ttsRefresh());
     },
 
     // ------------------------------------------------------------------
@@ -873,6 +1155,12 @@ function readerApp() {
         });
         // 段落 DOM 就绪后挂载高亮（刷新后不漂移）
         this.renderMarksWhenReady();
+        // Sprint B 旧词复现：段落 DOM 就绪后为生词本旧词加虚线标记
+        this.scheduleUi(() => {
+          if (this.recurrLemmaSet.size) {
+            this.renderRecurrMarksWhenReady();
+          }
+        });
       } catch (e) {
         this.showToast(e.message || '文章加载失败', 'error');
       } finally {
@@ -911,6 +1199,8 @@ function readerApp() {
     // ------------------------------------------------------------------
     openImport() {
       this.importForm = { url: '', title: '', content: '' };
+      this.importFile = null;
+      this.fileDragover = false;
       this.importError = '';
       this.importing = false;
       this.showImport = true;
@@ -920,8 +1210,90 @@ function readerApp() {
       });
     },
 
+    /** 切换导入标签：离开 file 页时清空拖拽悬停态。 */
+    switchImportTab(value) {
+      this.importTab = value;
+      this.fileDragover = false;
+    },
+
+    /** 文件选择器 onChange。 */
+    onFilePicked(event) {
+      const input = event.target;
+      const file = input.files && input.files[0];
+      input.value = '';   // 允许重复选择同一文件
+      if (file) this.acceptImportFile(file);
+    },
+
+    /** 上传框 drop 事件。 */
+    onFileDrop(event) {
+      this.fileDragover = false;
+      const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+      if (file) this.acceptImportFile(file);
+    },
+
+    /** 校验并接收待上传文件（扩展名白名单 + 20MB 上限，与后端一致）。 */
+    acceptImportFile(file) {
+      const ok = /\.(epub|pdf|txt|md|markdown)$/i.test(file.name);
+      if (!ok) {
+        this.showToast('仅支持 .epub / .pdf / .txt / .md 文件', 'error');
+        return;
+      }
+      if (file.size > 20 * 1024 * 1024) {
+        this.showToast(`文件过大（${Math.round(file.size / 1024 / 1024)} MB），上限 20 MB`, 'error');
+        return;
+      }
+      this.importFile = file;
+      this.importError = '';
+      // 自动用文件名（去扩展名）预填标题，用户仍可修改
+      if (!this.importForm.title) {
+        this.importForm.title = file.name.replace(/\.(epub|pdf|txt|md|markdown)$/i, '');
+      }
+    },
+
+    /** 阅读区整页拖拽导入：拖文件进窗口任意位置即自动打开导入弹窗并落位。 */
+    setupReaderDragImport() {
+      let dragDepth = 0;
+      window.addEventListener('dragenter', (e) => {
+        if (!e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+        dragDepth += 1;
+        // 直接打开导入弹窗并预选 file 标签，让用户看到上传落位框
+        if (!this.showImport) {
+          this.importTab = 'file';
+          this.importForm = { url: '', title: '', content: '' };
+          this.showImport = true;
+        }
+      });
+      window.addEventListener('dragleave', () => {
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) this.fileDragover = false;
+      });
+      window.addEventListener('dragover', (e) => e.preventDefault());
+      window.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dragDepth = 0;
+        this.fileDragover = false;
+        // 未打开弹窗时的兜底（dragenter 已打开则跳过）
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (file && !this._dropHandled) {
+          this.importTab = 'file';
+          this.showImport = true;
+          this.acceptImportFile(file);
+        }
+        this._dropHandled = false;
+      });
+      // 弹窗内的 drop 交给 x-ref=dropZone 处理并标记，避免重复接收
+      document.addEventListener('drop', (e) => {
+        if (e.target && e.target.closest && e.target.closest('[data-drop-zone]')) {
+          this._dropHandled = true;
+        }
+      }, true);
+    },
+
     async submitImport() {
       this.importError = '';
+      // file 标签页：multipart 上传，走独立通道
+      if (this.importTab === 'file') return this.submitImportFile();
+
       this.importing = true;
       const isUrl = this.importTab === 'url';
       const payload = {
@@ -966,6 +1338,95 @@ function readerApp() {
       }
     },
 
+    /** 本地文件上传导入（Sprint A · 功能 2）：multipart/form-data → /api/articles/import-file。 */
+    async submitImportFile() {
+      if (!this.importFile) {
+        this.importError = '请先选择或拖入一个文件（.epub / .pdf / .txt / .md）。';
+        return;
+      }
+      this.importing = true;
+      try {
+        const fd = new FormData();
+        fd.append('file', this.importFile, this.importFile.name);
+        if (this.importForm.title.trim()) fd.append('title', this.importForm.title.trim());
+
+        const res = await fetch('/api/articles/import-file', { method: 'POST', body: fd });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          const detail = body && body.detail;
+          this.importError = Array.isArray(detail)
+            ? detail.map((d) => d.msg || JSON.stringify(d)).join('；')
+            : String(detail || '上传导入失败，请重试。');
+          return;
+        }
+        const article = body.data;
+        this.showImport = false;
+        this.importFile = null;
+        await this.loadArticles();
+        await this.openArticle(article.id);
+        this.showToast(`导入成功：${article.title}（${this.fmtNum(article.word_count)} 词）`);
+      } catch (e) {
+        this.importError = e.message || '网络错误，上传失败。';
+      } finally {
+        this.importing = false;
+      }
+    },
+
+    // ------------------------------------------------------------------
+    // 剪贴板链接监听（Sprint A · 功能 5）
+    // ------------------------------------------------------------------
+    /** 窗口重获焦点时安全嗅探剪贴板文本：
+     *  - 剪贴板权限不可用 / 非文本内容 → 静默跳过（零打扰）；
+     *  - 检测到 http/https 链接且未导入过、未提示过 → 右下角轻柔 Toast。 */
+    async sniffClipboardLink() {
+      if (this.showImport || this.showVocab) return;   // 弹层打开时不打扰
+      if (!navigator.clipboard || !navigator.clipboard.readText) return;
+      let text = '';
+      try {
+        text = await navigator.clipboard.readText();
+      } catch (_) {
+        return;   // 权限拒绝 / 非聚焦 / 非文本：完全静默
+      }
+      const url = this.extractUrl(text);
+      if (!url) return;
+      // 与当前已导入文章 URL 去重（列表内已有同链接不再提示）
+      if (this.articles.some((a) => (a.source_url || '').replace(/\/+$/, '') === url.replace(/\/+$/, ''))) return;
+      // 会话内已提示过同一链接：不重复打扰
+      if (url === this._lastClipboardUrl) return;
+
+      this._lastClipboardUrl = url;
+      this.clipboardTip = { show: true, url };
+      clearTimeout(this._clipboardTimer);
+      this._clipboardTimer = setTimeout(() => {
+        this.clipboardTip.show = false;
+      }, 10000);
+    },
+
+    /** 从任意文本中提取首个 http/https 链接（长度截断防病态长串）。 */
+    extractUrl(text) {
+      const m = /https?:\/\/[^\s<>"'）)\]]+/i.exec((text || '').slice(0, 4000));
+      if (!m) return '';
+      return m[0].replace(/[.,;:!?]+$/, '');
+    },
+
+    /** 关闭剪贴板提示（用户主动忽略）。 */
+    dismissClipboardTip() {
+      this.clipboardTip.show = false;
+      clearTimeout(this._clipboardTimer);
+    },
+
+    /** 一键导入剪贴板链接：关闭提示 → 复用 URL 导入通道。 */
+    async importFromClipboard() {
+      const url = this.clipboardTip.url;
+      this.dismissClipboardTip();
+      if (!url) return;
+      // 打开导入弹窗并预填 URL，让用户确认后一键抓取（导入中状态自动复用 importing）
+      this.importForm = { url, title: '', content: '' };
+      this.importTab = 'url';
+      this.importError = '';
+      this.showImport = true;
+    },
+
     // ------------------------------------------------------------------
     // 高亮与批注：创建 / 删除 / 保存（M2 + M4 触感与联动刷新）
     // ------------------------------------------------------------------
@@ -989,6 +1450,19 @@ function readerApp() {
           }
         } else if (attempts > 0) {
           setTimeout(() => this.renderMarksWhenReady(attempts - 1), 25);
+        }
+      });
+    },
+
+    /** Sprint B：等待段落 DOM 就绪后挂载旧词复现虚线（与高亮渲染时序解耦）。 */
+    renderRecurrMarksWhenReady(attempts = 40) {
+      this.scheduleUi(() => {
+        const expected = this.textParagraphs.length;
+        const rendered = document.querySelectorAll('[data-paragraph-index]').length;
+        if (expected > 0 && rendered >= expected) {
+          this.renderRecurrMarks();
+        } else if (attempts > 0) {
+          setTimeout(() => this.renderRecurrMarksWhenReady(attempts - 1), 25);
         }
       });
     },
@@ -1053,6 +1527,7 @@ function readerApp() {
         if (type === 'vocab') {
           this.refreshVocabCount();
           this.loadArticleVocab(this.article.id);
+          this.loadRecurrLemmas();   // Sprint B：新词入库即刷新旧词复现集合
           if (!silentToast) this.showToast(`「${annotation.selected_text}」已标记为生词并加入生词本`);
         } else if (!silentToast) {
           this.showToast(type === 'complex_sentence' ? '已标记为长难句' : '已标记为好句');
@@ -1107,6 +1582,7 @@ function readerApp() {
         window.getSelection().removeAllRanges();
         this.refreshVocabCount();
         this.loadArticleVocab(this.article.id);
+        this.loadRecurrLemmas();   // Sprint B：直录生词同样刷新复现集合
         const dup = body && body.message === 'Vocabulary already exists';
         this.showToast(dup ? `「${word}」已在生词本中` : `「${word}」已加入生词本`);
       } catch (e) {
@@ -1227,12 +1703,22 @@ function readerApp() {
     },
 
     onReaderClick(event) {
+      // Sprint B 旧词：点击复现词轻提示释义（不干扰 mark 点击链路）
+      if (this.showRecurrTip(event)) return;
       const mark = event.target.closest('mark[data-annotation-id]');
       if (mark) {
         this.activateFromMark(parseInt(mark.getAttribute('data-annotation-id'), 10));
       } else if (this.activeAnnotationId !== null) {
         this.activeAnnotationId = null;
       }
+      // Sprint B 盲听模式：点击正文段落临时揭开 3 秒核对
+      this.blindPeek(event);
+    },
+
+    /** Sprint B：旧词复现词悬停即提示释义（点击亦可）。 */
+    onReaderHover(event) {
+      if (this.recurrTip.show) return;   // 提示已展示时避免闪烁重定位
+      this.showRecurrTip(event);
     },
 
     // 批注展示工具
@@ -1546,7 +2032,7 @@ function readerApp() {
     },
 
     formatLabel(fmt) {
-      return { url: '网页抓取', markdown: 'Markdown', plain_text: '纯文本' }[fmt] || fmt;
+      return { url: '网页抓取', markdown: 'Markdown', plain_text: '纯文本', pdf: 'PDF 文献', epub: 'EPUB 电子书' }[fmt] || fmt;
     },
   };
 }

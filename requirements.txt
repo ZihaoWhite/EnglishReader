@@ -10,5 +10,7 @@ python-multipart>=0.0.9
 httpx>=0.27.0,<0.29.0
 markdown>=3.6
 python-dotenv>=1.0.0
+ebooklib>=0.18
+pymupdf>=1.24.0
 pywebview>=5.0.0
 pyinstaller>=6.0.0
